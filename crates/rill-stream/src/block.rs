@@ -661,7 +661,9 @@ impl<'s> Parser<'s> {
                 return Ok(());
             }
             b'<' => {
-                if let Some((html, _)) = crate::marked::html_block(&self.source[line_start + pos + spaces..])? {
+                if let Some((html, _)) =
+                    crate::marked::html_block(&self.source[line_start + pos + spaces..])?
+                {
                     if self.stack.len() > 1 {
                         return Err(Fallback); // ponytail: HTML in a container
                     }
@@ -1253,14 +1255,22 @@ impl Writer<'_, '_> {
     /// label and number.
     fn backrefs(&mut self, count: u32, between: &str, back: &(String, usize)) -> Result<()> {
         let island = self.out.options.overrides & crate::tokens::overrides::A != 0;
-        let id = if island { crate::inline::note_id(&back.0.encode_utf16().collect::<Vec<_>>())? } else { String::new() };
+        let id = if island {
+            crate::inline::note_id(&back.0.encode_utf16().collect::<Vec<_>>())?
+        } else {
+            String::new()
+        };
         for call in 1..=count {
             if call > 1 {
                 self.out.ascii(between);
             }
             if island {
                 // The page's own `a`, as mdast-util-to-hast gives it.
-                let suffix = if call > 1 { format!("-{call}") } else { String::new() };
+                let suffix = if call > 1 {
+                    format!("-{call}")
+                } else {
+                    String::new()
+                };
                 let number = back.1;
                 self.out.open_html(&format!(
                     r##"{}<a href="#user-content-fnref-{id}{suffix}" data-footnote-backref="" aria-label="Back to reference {number}{suffix}" class="data-footnote-backref" target="_blank" rel="noopener noreferrer">"##,
@@ -1487,9 +1497,20 @@ impl Writer<'_, '_> {
         };
         if self.out.options.overrides & crate::tokens::overrides::CODE != 0 {
             // mdast-util-to-hast's `code`: the value and a line ending, if any.
-            let class = if language.is_empty() { String::new() } else { format!(r#" class="language-{language}""#) };
-            let meta = if meta.0 == meta.1 || self.out.options.setup & crate::tokens::setup::NO_CODE_META != 0 { String::new() } else { format!(r#" metastring="{}""#, attribute(meta)) };
-            self.out.open_html(&format!("\u{1}<code{class}{meta}{incomplete}>"));
+            let class = if language.is_empty() {
+                String::new()
+            } else {
+                format!(r#" class="language-{language}""#)
+            };
+            let meta = if meta.0 == meta.1
+                || self.out.options.setup & crate::tokens::setup::NO_CODE_META != 0
+            {
+                String::new()
+            } else {
+                format!(r#" metastring="{}""#, attribute(meta))
+            };
+            self.out
+                .open_html(&format!("\u{1}<code{class}{meta}{incomplete}>"));
             let (first, last) = self.nodes[id as usize].lines;
             let lines = &self.lines[first as usize..last as usize];
             for (index, &(start, end)) in lines.iter().enumerate() {
@@ -1516,7 +1537,9 @@ impl Writer<'_, '_> {
         if self.out.options.controls {
             self.controls(CODE_ACTIONS);
         }
-        let meta = if meta.0 == meta.1 || self.out.options.setup & crate::tokens::setup::NO_CODE_META != 0 {
+        let meta = if meta.0 == meta.1
+            || self.out.options.setup & crate::tokens::setup::NO_CODE_META != 0
+        {
             String::new()
         } else {
             format!(r#" metastring="{}""#, attribute(meta))

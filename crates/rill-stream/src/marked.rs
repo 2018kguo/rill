@@ -77,7 +77,11 @@ pub(crate) fn cuts(text: &[u16]) -> Result<Option<Vec<usize>>> {
     // text, code included).
     let mut cuts = Vec::new();
     let mut open: Option<(&[u16], usize)> = None;
-    let mut ends = tokens.iter().skip(1).map(|token| token.start).chain([text.len()]);
+    let mut ends = tokens
+        .iter()
+        .skip(1)
+        .map(|token| token.start)
+        .chain([text.len()]);
     for token in &tokens {
         let raw = &text[token.start..ends.next().expect("one end a token")];
         if let Some((tag, depth)) = &mut open {
@@ -109,10 +113,19 @@ fn word(unit: u16) -> bool {
 /// The tag name of Streamdown's `openingTagPattern` (`<([A-Za-z][\w:-]*)[\s>/]`).
 fn opening_tag(raw: &[u16]) -> Option<&[u16]> {
     (0..raw.len()).find_map(|at| {
-        if raw[at] != u16::from(b'<') || !raw.get(at + 1).is_some_and(|&u| u < 0x80 && (u as u8).is_ascii_alphabetic()) {
+        if raw[at] != u16::from(b'<')
+            || !raw
+                .get(at + 1)
+                .is_some_and(|&u| u < 0x80 && (u as u8).is_ascii_alphabetic())
+        {
             return None;
         }
-        let end = at + 1 + raw[at + 1..].iter().take_while(|&&u| word(u) || u == 0x3A || u == 0x2D).count();
+        let end = at
+            + 1
+            + raw[at + 1..]
+                .iter()
+                .take_while(|&&u| word(u) || u == 0x3A || u == 0x2D)
+                .count();
         raw.get(end)
             .is_some_and(|&u| js_space(u) || u == 0x3E || u == 0x2F)
             .then(|| &raw[at + 1..end])
@@ -131,12 +144,18 @@ fn tag_matches(raw: &[u16], tag: &[u16], close: bool) -> impl Iterator<Item = (u
             if raw[start] != u16::from(b'<')
                 || (close && raw.get(start + 1) != Some(&u16::from(b'/')))
                 || raw.len() < name + tag.len()
-                || !raw[name..name + tag.len()].iter().zip(tag).all(|(&a, &b)| lower(a) == lower(b))
+                || !raw[name..name + tag.len()]
+                    .iter()
+                    .zip(tag)
+                    .all(|(&a, &b)| lower(a) == lower(b))
             {
                 continue;
             }
             let after = name + tag.len();
-            if !raw.get(after).is_some_and(|&u| js_space(u) || u == 0x3E || (!close && u == 0x2F)) {
+            if !raw
+                .get(after)
+                .is_some_and(|&u| js_space(u) || u == 0x3E || (!close && u == 0x2F))
+            {
                 continue;
             }
             if let Some(gt) = raw[after..].iter().position(|&u| u == 0x3E) {
@@ -149,7 +168,11 @@ fn tag_matches(raw: &[u16], tag: &[u16], close: bool) -> impl Iterator<Item = (u
 }
 
 fn lower(unit: u16) -> u16 {
-    if (0x41..=0x5A).contains(&unit) { unit + 32 } else { unit }
+    if (0x41..=0x5A).contains(&unit) {
+        unit + 32
+    } else {
+        unit
+    }
 }
 
 /// `countNonSelfClosingOpenTags`.
@@ -164,7 +187,10 @@ fn count_open(raw: &[u16], tag: &[u16]) -> usize {
     }
     tag_matches(raw, tag, false)
         .filter(|&(start, end)| {
-            let trimmed = raw[start..end].iter().rposition(|&u| !js_space(u)).map_or(0, |at| at + 1);
+            let trimmed = raw[start..end]
+                .iter()
+                .rposition(|&u| !js_space(u))
+                .map_or(0, |at| at + 1);
             !(trimmed >= 2 && raw[start..start + trimmed].ends_with(&[0x2F, 0x3E]))
         })
         .count()
@@ -191,13 +217,20 @@ pub(crate) fn html_block(s: &[u16]) -> Result<Option<(Html, usize)>> {
     let first = line(s, 0);
     let next = first.get(1).copied().unwrap_or(0);
     if !is(first.first(), b'<')
-        || !(next < 0x80 && (next as u8).is_ascii_alphabetic() || matches!(next, 0x21 | 0x2F | 0x3F))
+        || !(next < 0x80 && (next as u8).is_ascii_alphabetic()
+            || matches!(next, 0x21 | 0x2F | 0x3F))
     {
         return Ok(None);
     }
     let is_last = first.len() == s.len();
     let blank_after = || is_last || blank(line(s, first.len() + 1));
-    let ascii = |text: &str| first.len() >= text.len() && first.iter().zip(text.bytes()).all(|(&a, b)| lower(a) == u16::from(b));
+    let ascii = |text: &str| {
+        first.len() >= text.len()
+            && first
+                .iter()
+                .zip(text.bytes())
+                .all(|(&a, b)| lower(a) == u16::from(b))
+    };
     if ascii("<!--") {
         let close = first[4..].windows(3).position(|w| w == [0x2D, 0x2D, 0x3E]);
         return match close {
@@ -224,11 +257,19 @@ pub(crate) fn html_block(s: &[u16]) -> Result<Option<(Html, usize)>> {
             }
             at += spaces;
             let attribute = &first[at..];
-            let length = attribute.iter().take_while(|&&u| word(u) || matches!(u, 0x2D | 0x3A | 0x2E)).count();
+            let length = attribute
+                .iter()
+                .take_while(|&&u| word(u) || matches!(u, 0x2D | 0x3A | 0x2E))
+                .count();
             if length == 0 {
                 break;
             }
-            if !(length == 5 && attribute[..5].iter().zip(b"class").all(|(&a, &b)| lower(a) == u16::from(b))) {
+            if !(length == 5
+                && attribute[..5]
+                    .iter()
+                    .zip(b"class")
+                    .all(|(&a, &b)| lower(a) == u16::from(b)))
+            {
                 return Err(Fallback);
             }
             at += length;
@@ -247,7 +288,10 @@ pub(crate) fn html_block(s: &[u16]) -> Result<Option<(Html, usize)>> {
     if first.get(at) != Some(&0x3E) || !blank(&first[at + 1..]) || !blank_after() {
         return Err(Fallback);
     }
-    Ok(Some((if close { Html::Close } else { Html::Open }, first.len())))
+    Ok(Some((
+        if close { Html::Close } else { Html::Open },
+        first.len(),
+    )))
 }
 
 /// A range of units.
@@ -275,13 +319,29 @@ pub(crate) fn definition(s: &[u16]) -> Result<Option<(Range, Range, Option<Range
     while at < first.len() && !matches!(first[at], 0x5B | 0x5D) {
         at += if first[at] == 0x5C { 2 } else { 1 };
     }
+    if at >= first.len() {
+        // A label going on past the line: a definition only when it closes with `]:`
+        // before a blank line or another bracket; that is the exact path's.
+        let mut at = first.len();
+        while at < s.len() {
+            let next = line(s, at + 1);
+            if next.iter().all(|&unit| js_space(unit)) {
+                return Ok(None);
+            }
+            let mut i = 0;
+            while i < next.len() && !matches!(next[i], 0x5B | 0x5D) {
+                i += if next[i] == 0x5C { 2 } else { 1 };
+            }
+            match next.get(i) {
+                Some(&0x5D) if is(next.get(i + 1), b':') => return Err(Fallback),
+                Some(_) => return Ok(None),
+                None => at += next.len() + 1,
+            }
+        }
+        return Ok(None);
+    }
     if !is(first.get(at), b']') || !is(first.get(at + 1), b':') {
-        // A label going on past the line may close later.
-        return if at >= first.len() {
-            unsure()
-        } else {
-            Ok(None)
-        };
+        return Ok(None);
     }
     let label = &first[spaces + 1..at];
     if label.iter().all(|&unit| js_space(unit)) {
@@ -345,11 +405,12 @@ fn precheck(text: &[u16]) -> Result {
     let fails = |at: usize| {
         let next = text.get(at + 1).copied().unwrap_or(0);
         (next < 0x80 && (next as u8).is_ascii_alphabetic() || matches!(next, 0x21 | 0x2F | 0x3F))
+            && crate::inline::autolink(text, at).is_none()
             && text[..at]
-            .iter()
-            .rev()
-            .find(|&&u| u != SP && u != u16::from(b'>'))
-            .is_none_or(|&u| u == NL)
+                .iter()
+                .rev()
+                .find(|&&u| u != SP && u != u16::from(b'>'))
+                .is_none_or(|&u| u == NL)
     };
     let mut chunks = text.chunks_exact(16);
     for (index, chunk) in chunks.by_ref().enumerate() {
@@ -752,7 +813,9 @@ fn paragraph(s: &[u16], from: usize, root: bool) -> usize {
             || quote(l, 3)
             || (run(l, SP) <= 3 && crate::block::fence_open(&l[run(l, SP)..]).is_some())
             || (blank(l) && next + l.len() < s.len())
-            || (run(l, SP) <= 3 && is(l.get(run(l, SP)), b'<') && interrupting_html(&s[next + run(l, SP)..]))
+            || (run(l, SP) <= 3
+                && is(l.get(run(l, SP)), b'<')
+                && interrupting_html(&s[next + run(l, SP)..]))
             || if root {
                 list_interrupts(l) || table_at(s, next)
             } else {

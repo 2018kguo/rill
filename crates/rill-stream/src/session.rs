@@ -127,7 +127,11 @@ impl Session {
         }
         let setup = self.next.options.setup;
         // (From the unit before: a pair may straddle the chunks.)
-        let from = if outcome == Outcome::Reset { 0 } else { keep.saturating_sub(1) };
+        let from = if outcome == Outcome::Reset {
+            0
+        } else {
+            keep.saturating_sub(1)
+        };
         if setup & (crate::tokens::setup::MATH | crate::tokens::setup::CJK) != 0
             && exact_only(&self.remend.healed()[from..], setup)
         {
@@ -238,7 +242,8 @@ impl Session {
         )?;
         let mut split = split;
         if self.next.options.setup & crate::tokens::setup::CITATIONS != 0 {
-            split.words += crate::citations::split(&mut self.next, self.remend.healed(), split.words)?;
+            split.words +=
+                crate::citations::split(&mut self.next, self.remend.healed(), split.words)?;
         }
         self.final_nodes = split.nodes;
         if split.source > 0 || self.stable == 0 {

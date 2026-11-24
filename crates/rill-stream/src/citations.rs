@@ -49,7 +49,12 @@ pub(crate) fn split(out: &mut Out, source: &[u16], split: usize) -> Result<usize
     }
     // Each marker's position in the whole text, by its number.
     let mut positions: std::collections::HashMap<&[u16], Vec<usize>> = Default::default();
-    matches(source, |open, close| positions.entry(&source[open + 1..close - 1]).or_default().push(open));
+    matches(source, |open, close| {
+        positions
+            .entry(&source[open + 1..close - 1])
+            .or_default()
+            .push(open)
+    });
     let mut words = Vec::with_capacity(out.words.len() + 8);
     let mut origins = Vec::with_capacity(out.words.len() + 8);
     let mut inserted = 0;
@@ -69,9 +74,17 @@ pub(crate) fn split(out: &mut Out, source: &[u16], split: usize) -> Result<usize
                 kind::OPEN => {
                     let id = word >> 2;
                     let strings = out.strings.borrow();
-                    let html = if id >= tag::INTERNED { strings.get(id) } else { TAGS[id as usize] };
-                    let island_code = html.strip_prefix(ISLAND).is_some_and(|html| html.starts_with("<code"));
-                    code.push(code.last() == Some(&true) || html.starts_with("<pre") || island_code);
+                    let html = if id >= tag::INTERNED {
+                        strings.get(id)
+                    } else {
+                        TAGS[id as usize]
+                    };
+                    let island_code = html
+                        .strip_prefix(ISLAND)
+                        .is_some_and(|html| html.starts_with("<code"));
+                    code.push(
+                        code.last() == Some(&true) || html.starts_with("<pre") || island_code,
+                    );
                 }
                 kind::CLOSE => {
                     code.pop();
@@ -90,7 +103,11 @@ pub(crate) fn split(out: &mut Out, source: &[u16], split: usize) -> Result<usize
             &source[origin as usize..origin as usize + length]
         };
         // A marker across text tokens (one HAST text node): ponytail, the exact path.
-        if pending && units.first().is_some_and(|&unit| digit(unit) || unit == u16::from(b']')) {
+        if pending
+            && units
+                .first()
+                .is_some_and(|&unit| digit(unit) || unit == u16::from(b']'))
+        {
             return Err(Fallback);
         }
         let tail = units.iter().rev().take_while(|&&unit| digit(unit)).count();
@@ -115,7 +132,11 @@ pub(crate) fn split(out: &mut Out, source: &[u16], split: usize) -> Result<usize
             }
             let number = &units[open + 1..close - 1];
             let before = positions[number].partition_point(|&at| at < start + open);
-            let island = if out.options.overrides & overrides::SPAN != 0 { "\u{1}" } else { "" };
+            let island = if out.options.overrides & overrides::SPAN != 0 {
+                "\u{1}"
+            } else {
+                ""
+            };
             let html = format!(
                 r#"{island}<span data-citation-id="{}" data-citation-markers-before="{before}" class="citation-marker">"#,
                 String::from_utf16_lossy(number)
