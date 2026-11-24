@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-const PIECES: [&str; 64] = [
+const PIECES: [&str; 71] = [
     "www.",
     "https://",
     "a@b.co",
@@ -72,6 +72,13 @@ const PIECES: [&str; 64] = [
     "<br>",
     "<BR />",
     "<b",
+    "<div>",
+    "</div>",
+    "<div",
+    "<!-- ",
+    " -->",
+    "<details>",
+    "</details>",
 ];
 
 #[test]

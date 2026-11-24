@@ -50,6 +50,8 @@ enum Kind {
     Footnote {
         label: (u32, u32),
     },
+    /// An HTML block (at the top level): a `div` it opens or closes, or a comment.
+    Html(crate::marked::Html),
 }
 
 struct Node {
@@ -658,7 +660,20 @@ impl<'s> Parser<'s> {
                 self.fence = Some((code, fence, length, spaces));
                 return Ok(());
             }
-            b'<' => return Err(Fallback), // HTML
+            b'<' => {
+                if let Some((html, _)) = crate::marked::html_block(&self.source[line_start + pos + spaces..])? {
+                    if self.stack.len() > 1 {
+                        return Err(Fallback); // ponytail: HTML in a container
+                    }
+                    self.para = None;
+                    self.table = None;
+                    let node = self.add(0, Kind::Html(html), line_start, line_start + pos + spaces);
+                    self.nodes[node as usize].end = end;
+                    self.lazy = false;
+                    self.blank = false;
+                    return Ok(());
+                }
+            }
             b'[' if self.para.is_none() && may_define(rest) => {
                 // A link definition (one line, in a text kept whole): recorded, not shown.
                 let at = line_start + pos + spaces;
@@ -733,7 +748,7 @@ impl<'s> Parser<'s> {
             b'>' => true,
             b'#' => atx(rest).is_some(),
             b'`' | b'~' => fence_open(rest).is_some(),
-            b'<' => return Err(Fallback),
+            b'<' => crate::marked::html_block(rest)?.is_some(),
             b'*' | b'-' | b'_' if thematic(rest) => true,
             _ => list_marker(rest)?.is_some_and(|marker| {
                 marker.content.is_some() && (!marker.ordered || marker.start == 1)
@@ -1079,6 +1094,7 @@ pub(crate) fn render(
             scratch: Vec::new(),
             incomplete,
             checkbox: None,
+            divs: 0,
         };
         // The root's children (footnote definitions render after them).
         let roots: Vec<u32> = writer
@@ -1122,6 +1138,9 @@ pub(crate) fn render(
                 .iter()
                 .position(|&word| word & 3 == kind::OPEN || word & 3 == kind::VOID)
                 .map(|offset| at + offset);
+        }
+        for _ in 0..std::mem::take(&mut writer.divs) {
+            writer.out.close();
         }
         if whole && let Some(at) = writer.footnotes(!roots.is_empty())? {
             last_element = Some(at);
@@ -1294,6 +1313,8 @@ struct Writer<'a, 'o> {
     incomplete: bool,
     /// A task item's checkbox, for its first paragraph.
     checkbox: Option<u32>,
+    /// The `div`s open (rehype-raw closes them at the block's end).
+    divs: u32,
 }
 
 impl Writer<'_, '_> {
@@ -1368,6 +1389,19 @@ impl Writer<'_, '_> {
             Kind::Rule => self.out.void(tag::HR),
             Kind::Code { lang, meta } => self.code(id, lang, meta),
             Kind::Table { aligns } => self.table(id, aligns)?,
+            // Sanitize drops comments and the `div`'s attributes; a closing tag with no
+            // `div` open is dropped.
+            Kind::Html(crate::marked::Html::Open) => {
+                self.out.open_html("<div>");
+                self.divs += 1;
+            }
+            Kind::Html(crate::marked::Html::Close) => {
+                if self.divs > 0 {
+                    self.out.close();
+                    self.divs -= 1;
+                }
+            }
+            Kind::Html(crate::marked::Html::Comment) => {}
         }
         Ok(())
     }
