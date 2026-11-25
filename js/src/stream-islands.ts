@@ -5,7 +5,7 @@
 // ponytail: one chunk, Streamdown's code block shell included; split it if a page with
 // components alone needs a smaller download.
 import { find, hastToReact, html as htmlSchema } from "property-information";
-import { createElement, memo, type ComponentType, type ReactNode } from "react";
+import { createElement, Fragment, memo, type ComponentType, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { StreamdownContext, type PluginConfig } from "streamdown";
 import styleToJs from "style-to-js";
@@ -112,12 +112,34 @@ const IslandView = memo(
   (before, after) => before.island.json === after.island.json && before.env === after.env
 );
 
+const CHUNK = 32;
+
+/** One group of islands' portals; settled groups skip React's reconcile entirely (a long
+ * answer has hundreds of code blocks, and only the tail changes per update). */
+const IslandChunk = memo(
+  function IslandChunk({ islands, env }: { islands: Island[]; env: IslandEnv }) {
+    return createElement(
+      Fragment,
+      null,
+      ...islands.map((island) => createPortal(createElement(IslandView, { island, env }), island.holder, String(island.key)))
+    );
+  },
+  (before, after) =>
+    before.env === after.env &&
+    before.islands.length === after.islands.length &&
+    before.islands.every((island, at) => {
+      const next = after.islands[at]!;
+      return island.json === next.json && island.holder === next.holder && island.key === next.key;
+    })
+);
+
 /** Each island, rendered into its place, under Streamdown's context. */
 export function IslandPortals({ islands, env }: { islands: Island[]; env: IslandEnv }): ReactNode {
-  const portals = islands.map((island) =>
-    createPortal(createElement(IslandView, { island, env }), island.holder, String(island.key))
-  );
-  return createElement(StreamdownContext.Provider, { value: env.context as never }, ...portals);
+  const chunks: ReactNode[] = [];
+  for (let at = 0; at < islands.length; at += CHUNK) {
+    chunks.push(createElement(IslandChunk, { key: at / CHUNK, islands: islands.slice(at, at + CHUNK), env }));
+  }
+  return createElement(StreamdownContext.Provider, { value: env.context as never }, ...chunks);
 }
 
 /** A code block the page renders with its own component (Mermaid, `renderers`): it

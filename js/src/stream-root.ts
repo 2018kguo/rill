@@ -265,6 +265,25 @@ type StreamRootProps = {
   onHandOff(click: Replay | null): void;
 };
 
+/** `value` as it was last render when its entries are all the same (an inline object). */
+function useShallowStable<T extends object | undefined>(value: T): T {
+  const last = useRef(value);
+  const before = last.current as Record<string, unknown> | undefined;
+  const now = value as Record<string, unknown> | undefined;
+  if (
+    before !== now &&
+    !(
+      before &&
+      now &&
+      Object.keys(before).length === Object.keys(now).length &&
+      Object.keys(now).every((key) => before[key] === now[key])
+    )
+  ) {
+    last.current = value;
+  }
+  return last.current;
+}
+
 /** Streamdown's root element, its children kept by rill-stream: each update renders only
  * the open tail and edits the DOM in place. */
 function StreamRoot({
@@ -283,9 +302,13 @@ function StreamRoot({
   // biome-ignore lint/correctness/useExhaustiveDependencies: by value
   // (Its JSON: a page's inline objects, as `mermaid` options made each render, keep it.)
   const contextKey = JSON.stringify(context);
+  // (Also by shallow value: `plugins={{ code }}` inline is a new object every render, and
+  // a new env would render every settled island again.)
+  const stablePlugins = useShallowStable(plugins);
+  const stableComponents = useShallowStable(components);
   const env = useMemo(
-    () => ({ components: components ?? EMPTY, plugins, context }),
-    [components, plugins, contextKey]
+    () => ({ components: stableComponents ?? EMPTY, plugins: stablePlugins, context }),
+    [stableComponents, stablePlugins, contextKey]
   );
   const root = useRef<HTMLDivElement>(null);
   const state = useRef<{
