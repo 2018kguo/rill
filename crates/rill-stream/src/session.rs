@@ -19,6 +19,8 @@ pub struct Session {
     /// The repaired text (remend's, in UTF-16 units) is final and in the DOM up to
     /// `stable`; the rest is rendered on every update.
     stable: usize,
+    /// The citation markers in the text before `stable`.
+    cites: crate::citations::Base,
     /// The repaired text equals the text as given up to here.
     pub agree: usize,
     /// The repaired text is as it was for the last update up to here.
@@ -242,8 +244,13 @@ impl Session {
         )?;
         let mut split = split;
         if self.next.options.setup & crate::tokens::setup::CITATIONS != 0 {
-            split.words +=
-                crate::citations::split(&mut self.next, self.remend.healed(), split.words)?;
+            split.words += crate::citations::split(
+                &mut self.next,
+                self.remend.healed(),
+                split.words,
+                &mut self.cites,
+                self.stable,
+            )?;
         }
         self.final_nodes = split.nodes;
         if split.source > 0 || self.stable == 0 {
@@ -311,6 +318,42 @@ mod tests {
                 r.origins
             );
             start = end;
+        }
+    }
+
+    /// With citations on, each marker's count of earlier markers (kept across updates for
+    /// the final text) is the whole text's: `citations::split` checks it in debug builds.
+    #[test]
+    fn citation_counts_stay_whole_text_counts() {
+        const PIECES: [&str; 20] = [
+            "[1]", "[2]", "[12]", "[1] ", "[", "]", "1", "a ", "word", "\n", "\n\n", "> ", "- ",
+            "# ", "**", "`", "[1][2]", "\n\n[1]", "https://", "é",
+        ];
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        for _ in 0..3000 {
+            let mut text = String::new();
+            for _ in 0..next(60) {
+                text.push_str(PIECES[next(PIECES.len())]);
+            }
+            let mut session = super::Session::default();
+            let mut options = session.options();
+            options.setup = crate::tokens::setup::CITATIONS;
+            session.set_options(options);
+            let mut start = 0;
+            while start < text.len() {
+                let mut end = (start + 1 + next(12)).min(text.len());
+                while !text.is_char_boundary(end) {
+                    end += 1;
+                }
+                session.update(&text[start..end], start == 0);
+                start = end;
+            }
         }
     }
 

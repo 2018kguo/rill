@@ -45,6 +45,12 @@ fn main() {
     };
     for _ in 0..std::env::var("N").map_or(20, |n| n.parse().unwrap()) {
         let mut session = rill_stream::Session::default();
+        // SETUP=n: a page's `setup::*` bits (the chat's: 1 citations, 2 text-only links, 4 sanitize).
+        if let Ok(setup) = std::env::var("SETUP") {
+            let mut options = session.options();
+            options.setup = setup.parse().unwrap();
+            session.set_options(options);
+        }
         let mut start = 0;
         for (index, &end) in ends.iter().enumerate() {
             for at in (0..thrash.len()).step_by(64) {
