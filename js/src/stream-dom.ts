@@ -75,8 +75,11 @@ export type Island = {
   /** The island's element and subtree, as `IslandNode`s; `json` compares them. */
   tree: IslandElement;
   json: string;
-  /** The portal container React renders the island into (see `container`). */
+  /** The portal container React renders the island into (see `container`): the stream's
+   * root, for every island (React listens to every event once per container). */
   holder: Element;
+  /** The anchor's parent when the island was made. */
+  parent: Node | null;
   /** Its element's attribute names when React made it (see `remake`). */
   names: string;
 };
@@ -150,13 +153,14 @@ function portalKey(node: Node): string | null {
 }
 
 /**
- * The portal container for the island `key` at `anchor`: the anchor's parent element,
- * so the island's nodes are where React's events reach them. React's inserts into it
- * go right after the island's anchor (and its nodes before them), and other code's
- * edits (the stream's own) are left as they are.
+ * The portal container for the island `key` at `anchor`: the stream's `root`, shared by
+ * every island (a container of its own costs React ~160 event listeners). React's
+ * inserts into it go right after the island's anchor (and its nodes before them), in
+ * the anchor's own parent, so the island's nodes are in the DOM where React's events
+ * reach them; other code's edits (the stream's own) are left as they are.
  */
-function container(anchor: Comment, key: string): Element {
-  const parent = anchor.parentNode as Element;
+function container(root: Element, anchor: Comment, key: string): Element {
+  const parent = root;
   placed.set(key, { anchor, nodes: [] });
   if (!patched.has(parent)) {
     patched.add(parent);
@@ -178,10 +182,10 @@ function container(anchor: Comment, key: string): Element {
       insertBefore: (node: Node, before: Node | null) => {
         // A node of an island goes where its siblings are.
         if (before !== null && owned.has(before)) owned.add(node);
-        return before === null ? route(node, null) : insertBefore.call(parent, node, before);
+        return before === null ? route(node, null) : insertBefore.call(before.parentNode ?? parent, node, before);
       },
       // (The stream may have removed it with its parent already.)
-      removeChild: (node: Node) => (node.parentNode === parent ? removeChild.call(parent, node) : node),
+      removeChild: (node: Node) => (node.parentNode ? removeChild.call(node.parentNode, node) : node),
     });
   }
   return parent;
@@ -324,8 +328,8 @@ export function createStreamRenderer(
       const json = JSON.stringify(tree);
       let island = islandOf.get(anchor);
       // (An anchor moved into another element, by a retag, starts over there.)
-      if (island === undefined || island.holder !== anchor.parentNode) {
-        island = made(anchor, tree, json);
+      if (island === undefined || island.parent !== anchor.parentNode) {
+        island = made(root, anchor, tree, json);
         islandOf.set(anchor, island);
       } else if (island.json !== json) {
         island = { ...island, tree, json };
@@ -404,7 +408,7 @@ export function createStreamRenderer(
       if (!state.islands.some((island) => names(island.tree.html) !== island.names)) return;
       state.islands = state.islands.map((island) => {
         if (names(island.tree.html) === island.names) return island;
-        const again = made(island.anchor, island.tree, island.json);
+        const again = made(root, island.anchor, island.tree, island.json);
         islandOf.set(island.anchor, again);
         return again;
       });
@@ -460,7 +464,7 @@ function child(parent: Node, index: number): ChildNode | null {
 const names = (html: string) => html.replace(/="[^"]*"/g, "");
 
 /** A new island (a new React key) at `anchor`. */
-function made(anchor: Comment, tree: IslandElement, json: string): Island {
+function made(root: Element, anchor: Comment, tree: IslandElement, json: string): Island {
   islandKeys += 1;
   return {
     key: islandKeys,
@@ -468,7 +472,8 @@ function made(anchor: Comment, tree: IslandElement, json: string): Island {
     tree,
     json,
     names: names(tree.html),
-    holder: container(anchor, String(islandKeys)),
+    holder: container(root, anchor, String(islandKeys)),
+    parent: anchor.parentNode,
   };
 }
 
