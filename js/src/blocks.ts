@@ -279,8 +279,15 @@ const reuseParsedBlocks = (
   // tail's first bracket closes such a label with `]:`.
   if (label && closesLabel(input, verifiedLength)) return null;
   // A block's end (its trailing blank lines) depends on the text up to the next one: the
-  // text must keep some of that.
-  if (!/\S/.test(input.slice(verifiedLength, kept))) return null;
+  // text must keep some of that. The two blocks after the kept ones must be kept whole: a
+  // text that is cut back (or edited) may keep only the start of what followed, which
+  // can mean something else without the rest (a lone `*` continues a list, `*a*` does
+  // not). Streaming only ever appends, so the blocks it settles are further behind.
+  let after = verifiedLength;
+  for (let index = stableCount; index < stableCount + 2; index += 1) {
+    after += (previous.blocks[index] ?? "").length;
+  }
+  if (after > kept || !/\S/.test(input.slice(verifiedLength, kept))) return null;
   const tail = lexBlocks(input.slice(verifiedLength));
   return {
     input,
@@ -384,13 +391,17 @@ const hasCarriageReturn = (text: string): boolean => {
  * or footnotes. */
 let definitionInput: string | null = null;
 
-/** Streamdown's `parseMarkdownIntoBlocks`. */
-export const parseMarkdownIntoBlocks = (markdown: string): string[] => {
+/** How Streamdown holds a text: cut into blocks, or whole (see `cutBlocks`). */
+type Whole = 0 | 1 | 3;
+
+/** Streamdown's blocks of a text, and why it is only one block (1: its footnotes, 3: its
+ * link definitions), or 0 when it is cut. */
+const cutBlocks = (markdown: string): { blocks: string[]; whole: Whole } => {
   if (hasFootnotes(markdown)) {
     // Footnotes number across the whole text, which stays one block; rill renders it as
     // pieces too (see `splitDefinitionBlock`), when its line endings are already `\n`.
     definitionInput = hasCarriageReturn(markdown) ? null : markdown;
-    return [markdown];
+    return { blocks: [markdown], whole: 1 };
   }
   const input = hasCarriageReturn(markdown)
     ? markdown.replace(lineEndingPattern, "\n")
@@ -403,9 +414,32 @@ export const parseMarkdownIntoBlocks = (markdown: string): string[] => {
   // Each block is its own Markdown document, so a text with link definitions stays one.
   if (lastParse.definitions.some(Boolean)) {
     definitionInput = input;
-    return [input];
+    return { blocks: [input], whole: 3 };
   }
-  return lastParse.blocks;
+  return { blocks: lastParse.blocks, whole: 0 };
+};
+
+/** Streamdown's `parseMarkdownIntoBlocks`. */
+export const parseMarkdownIntoBlocks = (markdown: string): string[] => cutBlocks(markdown).blocks;
+
+/**
+ * rill-stream's block split of `text` (the crate's `Splitter`): `[0, cut, cut…]` where
+ * the blocks after the first start (UTF-16 offsets), `[1]` for a text Streamdown keeps in
+ * one block for its footnotes, `[3]` for its link definitions, and `[2]` for one the
+ * exact path takes (line endings other than `\n`, or blocks that do not make the text).
+ */
+export const blockCuts = (text: string): Uint32Array => {
+  if (text.includes("\r")) return Uint32Array.of(2);
+  const { blocks, whole } = cutBlocks(text);
+  if (whole !== 0) return Uint32Array.of(whole);
+  const cutsAt = [0];
+  let at = 0;
+  for (let index = 0; index < blocks.length - 1; index += 1) {
+    at += (blocks[index] as string).length;
+    cutsAt.push(at);
+  }
+  at += (blocks[blocks.length - 1] ?? "").length;
+  return at === text.length ? Uint32Array.from(cutsAt) : Uint32Array.of(2);
 };
 
 let lastChunks: ParseCache | null = null;

@@ -1,6 +1,8 @@
 // rill-stream: the streaming renderer for messages in Streamdown's default setup. Its
 // own small WebAssembly build renders each update's open tail into DOM edits; React
 // owns only the root element.
+import { blockCuts } from "./blocks.ts";
+import { legacyMerge, legacyPre, legacyTables } from "./compat.ts";
 import { type StreamModule, type StreamSession as Session } from "./stream-dom.ts";
 
 export { createStreamRenderer, type StreamRenderer } from "./stream-dom.ts";
@@ -20,6 +22,10 @@ export type StreamSession = Session & {
   setOptions(controls: boolean, animating: boolean): void;
   setLayout(lineNumbers: boolean, codeMaxHeight: number, dir: number): void;
   setOverrides(overrides: number): void;
+  /** See `legacyTables`, `legacyPre` and `legacyMerge`; a build from before the setter has the current behavior. */
+  setLegacy?(tables: boolean, pre: boolean, merge: boolean): void;
+  /** Streamdown's block split (`blockSplitter`); without it a text takes the exact path. */
+  setSplitter?(splitter: typeof blockSplitter): void;
   /** Whether Streamdown's repair changed the text (its static mode does not repair). */
   repaired(): boolean;
   /** Whether the text renders as one block (its root has static mode's separators). */
@@ -42,6 +48,14 @@ export type StreamOptions = {
 /** The `components` the stream renders as islands, and each one's bit. */
 export const OVERRIDES: Record<string, number> = { a: 1, table: 2, span: 4, img: 0 };
 // (`img`: images take the exact path, so its component never renders here.)
+
+const utf16 = new TextDecoder("utf-16le");
+/** Streamdown's block split for rill-stream (the crate's `Splitter`), by the page's own
+ * `marked`: rill follows the version the page installed instead of porting its rules. */
+export const blockSplitter = {
+  split: (units: Uint16Array): Uint32Array =>
+    blockCuts(utf16.decode(new Uint8Array(units.buffer, units.byteOffset, units.byteLength))),
+};
 
 export type LoadedStream = StreamModule & { newSession(options: StreamOptions): StreamSession };
 
@@ -117,6 +131,8 @@ export function streamModule(glue: StreamGlue, create: () => StreamSession): Loa
       session.setOptions(options.controls, options.animating);
       session.setLayout(options.lineNumbers, options.codeMaxHeight, options.dir);
       session.setOverrides(options.overrides);
+      session.setLegacy?.(legacyTables(), legacyPre(), legacyMerge());
+      session.setSplitter?.(blockSplitter);
       return session;
     },
   };

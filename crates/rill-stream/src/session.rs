@@ -71,6 +71,12 @@ impl Session {
         self.shown.href = Some(href);
     }
 
+    /// See [`crate::tokens::Out::splitter`].
+    pub fn set_splitter(&mut self, splitter: crate::tokens::Splitter) {
+        self.next.splitter = Some(splitter.clone());
+        self.shown.splitter = Some(splitter);
+    }
+
     pub fn set_options(&mut self, options: crate::tokens::Options) {
         self.next.options = options;
         self.shown.options = options;

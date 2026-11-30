@@ -5,12 +5,16 @@
 //! `list`, the block rules); what the renderer does not cover yet is [`Fallback`]:
 //! HTML, definitions, indented code, math.
 
+#[cfg(not(feature = "wasm"))]
+use crate::NL;
+#[cfg(not(feature = "wasm"))]
 use crate::simd::ByteSet;
-use crate::{Fallback, NL, Result, SP, newline, run};
+use crate::{Fallback, Result, SP, newline, run};
 
 const TAB: u16 = 9;
 
 #[derive(Clone, Copy, PartialEq)]
+#[cfg(not(feature = "wasm"))]
 enum Kind {
     Space,
     Heading,
@@ -23,6 +27,7 @@ enum Kind {
     Html,
 }
 
+#[cfg(not(feature = "wasm"))]
 struct Token {
     kind: Kind,
     /// Where it starts in the text lexed (meaningful at the top level only).
@@ -32,6 +37,7 @@ struct Token {
 }
 
 /// Streamdown's footnote test: `[^` then 1 to 200 of `[\w-]` then `]`.
+#[cfg(not(feature = "wasm"))]
 pub(crate) fn footnotes(text: &[u16]) -> bool {
     let mut at = 0;
     while let Some(offset) = text[at..].windows(2).position(|pair| pair == [0x5B, 0x5E]) {
@@ -51,6 +57,7 @@ pub(crate) fn footnotes(text: &[u16]) -> bool {
 
 /// The UTF-16 offsets where Streamdown's blocks of `text` start, the first excepted;
 /// `None` when marked registers a link definition (Streamdown keeps the text whole).
+#[cfg(not(feature = "wasm"))]
 pub(crate) fn cuts(text: &[u16]) -> Result<Option<Vec<usize>>> {
     let mut tokens = Vec::new();
     if lex(text, &mut tokens, false)? {
@@ -111,6 +118,7 @@ fn word(unit: u16) -> bool {
 }
 
 /// The tag name of Streamdown's `openingTagPattern` (`<([A-Za-z][\w:-]*)[\s>/]`).
+#[cfg(not(feature = "wasm"))]
 fn opening_tag(raw: &[u16]) -> Option<&[u16]> {
     (0..raw.len()).find_map(|at| {
         if raw[at] != u16::from(b'<')
@@ -133,6 +141,7 @@ fn opening_tag(raw: &[u16]) -> Option<&[u16]> {
 }
 
 /// Matches of `<{tag}(?=[\s>/])[^>]*>` (or `</{tag}(?=[\s>])[^>]*>`), case-insensitive.
+#[cfg(not(feature = "wasm"))]
 fn tag_matches(raw: &[u16], tag: &[u16], close: bool) -> impl Iterator<Item = (usize, usize)> {
     let lead = if close { 2 } else { 1 };
     let mut at = 0;
@@ -176,6 +185,7 @@ fn lower(unit: u16) -> u16 {
 }
 
 /// `countNonSelfClosingOpenTags`.
+#[cfg(not(feature = "wasm"))]
 fn count_open(raw: &[u16], tag: &[u16]) -> usize {
     const VOID: [&str; 14] = [
         "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
@@ -197,6 +207,7 @@ fn count_open(raw: &[u16], tag: &[u16]) -> usize {
 }
 
 /// `countClosingTags`.
+#[cfg(not(feature = "wasm"))]
 fn count_close(raw: &[u16], tag: &[u16]) -> usize {
     tag_matches(raw, tag, true).count()
 }
@@ -400,6 +411,7 @@ pub(crate) fn definition(s: &[u16]) -> Result<Option<(Range, Range, Option<Range
 
 /// Fallback for what may make a paragraph, heading or rule's text a token this does
 /// not lex: HTML at a line's start (after indents and quote markers). 16 units at a time, looking closer only at those characters.
+#[cfg(not(feature = "wasm"))]
 fn precheck(text: &[u16]) -> Result {
     const SET: ByteSet = ByteSet::new(b"<");
     let fails = |at: usize| {
@@ -432,6 +444,7 @@ fn precheck(text: &[u16]) -> Result {
 }
 
 /// Lexes `src` into `tokens`: whether it holds a link definition (marked's `links`).
+#[cfg(not(feature = "wasm"))]
 fn lex(src: &[u16], tokens: &mut Vec<Token>, mut clipped: bool) -> Result<bool> {
     let mut pos = 0;
     while pos < src.len() {
@@ -535,6 +548,7 @@ fn is(unit: Option<&u16>, byte: u8) -> bool {
 }
 
 /// `^(?:[ \t]*(?:\n|$))+`.
+#[cfg(not(feature = "wasm"))]
 fn space(s: &[u16]) -> usize {
     let mut pos = 0;
     loop {
@@ -600,11 +614,13 @@ fn marker(line: &[u16], max: usize) -> Option<(usize, u16, usize)> {
 }
 
 /// A marker followed by a space or tab, or ending the line (`(?:[ \t]|$)`).
+#[cfg(not(feature = "wasm"))]
 fn bullet(line: &[u16], max: usize) -> Option<(usize, u16, usize)> {
     marker(line, max).filter(|&(end, ..)| line.get(end).is_none_or(|&u| u == SP || u == TAB))
 }
 
 /// A root paragraph's list interruption: ` {0,3}(?:[*+-]|1[.)])[ \t]+[^ \t\n]`.
+#[cfg(not(feature = "wasm"))]
 fn list_interrupts(line: &[u16]) -> bool {
     marker(line, 3).is_some_and(|(end, _, digits)| {
         let spaces = line[end..]
@@ -618,6 +634,7 @@ fn list_interrupts(line: &[u16]) -> bool {
 }
 
 /// ` {0,3}(?:=+|-+) *` to the line's end.
+#[cfg(not(feature = "wasm"))]
 fn underline(line: &[u16]) -> bool {
     let spaces = run(line, SP);
     let Some(&c) = line.get(spaces) else {
@@ -630,6 +647,7 @@ fn underline(line: &[u16]) -> bool {
 /// `fences`: the opening line, the content and the closing line (or the rest of the
 /// text). A closing fence micromark does not take (the other character after the
 /// opening's run) is [`Fallback`].
+#[cfg(not(feature = "wasm"))]
 fn fences(s: &[u16]) -> Result<Option<usize>> {
     let first = line(s, 0);
     let spaces = run(first, SP);
@@ -660,6 +678,7 @@ fn fences(s: &[u16]) -> Result<Option<usize>> {
 }
 
 /// `code`: indented lines (four spaces and more), blank lines between them.
+#[cfg(not(feature = "wasm"))]
 fn indented(s: &[u16]) -> usize {
     let mut end = 0;
     let mut at = 0;
@@ -688,6 +707,7 @@ fn fence_begins(line: &[u16], max: usize) -> bool {
 
 /// `gfmTable`'s delimiter row (` {0,3}((?:\| *)?:?-+:? *(?:\| *:?-+:? *)*(?:\| *)?)`
 /// to the line's end): its cell count, and whether it has a pipe or a colon.
+#[cfg(not(feature = "wasm"))]
 fn delimiter(line: &[u16]) -> Option<(usize, bool)> {
     let is = |at: usize, byte: u8| line.get(at) == Some(&u16::from(byte));
     let spaces = run(line, SP);
@@ -733,6 +753,7 @@ fn delimiter(line: &[u16]) -> Option<(usize, bool)> {
 
 /// Whether a table (`gfmTable`, without the tokenizer's checks) starts at the line at
 /// `at`: a line with a non-space, then a delimiter row.
+#[cfg(not(feature = "wasm"))]
 fn table_at(s: &[u16], at: usize) -> bool {
     let header = line(s, at);
     let next = at + header.len() + 1;
@@ -741,6 +762,7 @@ fn table_at(s: &[u16], at: usize) -> bool {
 
 /// `marked`'s header cell count (`splitCells`, no escapes): split at pipes, a blank
 /// first and last cell dropped.
+#[cfg(not(feature = "wasm"))]
 fn header_cells(line: &[u16]) -> usize {
     let cells: Vec<&[u16]> = line.split(|&u| u == u16::from(b'|')).collect();
     let blank = |cell: &&[u16]| cell.iter().all(|&u| js_space(u));
@@ -758,6 +780,7 @@ fn header_cells(line: &[u16]) -> usize {
 
 /// `Tokenizer.table`: the header, the delimiter row (with a pipe or a colon, as many
 /// cells), then rows up to a blank line or another block's start.
+#[cfg(not(feature = "wasm"))]
 fn table(s: &[u16]) -> Result<Option<usize>> {
     if !table_at(s, 0) {
         return Ok(None);
@@ -802,6 +825,7 @@ fn table(s: &[u16]) -> Result<Option<usize>> {
 
 /// Where a paragraph from `from` (a line's non-blank rest) ends: the rule's lookaheads
 /// at each following line (`root`: the top level's, else a blockquote's).
+#[cfg(not(feature = "wasm"))]
 fn paragraph(s: &[u16], from: usize, root: bool) -> usize {
     let mut end = newline(s, from);
     while end < s.len() {
@@ -844,6 +868,7 @@ pub(crate) fn setext_stop(l: &[u16]) -> bool {
 }
 
 /// `lheading`: lines up to a setext underline.
+#[cfg(not(feature = "wasm"))]
 fn lheading(s: &[u16]) -> Option<usize> {
     // ` {0,3}(?:[*+-]|\d{1,9}[.)]) `
     let bull = |l: &[u16]| marker(l, 3).is_some_and(|(end, ..)| is(l.get(end), b' '));
@@ -887,6 +912,7 @@ fn lheading(s: &[u16]) -> Option<usize> {
 }
 
 /// The blockquote rule's match: `>` lines, a paragraph's lazy lines after them.
+#[cfg(not(feature = "wasm"))]
 fn quote_capture(s: &[u16]) -> usize {
     let mut pos = 0;
     while pos < s.len() {
@@ -906,6 +932,7 @@ fn quote_capture(s: &[u16]) -> usize {
     pos
 }
 
+#[cfg(not(feature = "wasm"))]
 fn join(lines: &[&[u16]]) -> Vec<u16> {
     let mut text = Vec::new();
     for (index, l) in lines.iter().enumerate() {
@@ -918,6 +945,7 @@ fn join(lines: &[&[u16]]) -> Vec<u16> {
 }
 
 /// A line without its quote marker (` {0,3}>[ \t]?`).
+#[cfg(not(feature = "wasm"))]
 fn unquote(l: &[u16]) -> &[u16] {
     let spaces = run(l, SP);
     if spaces > 3 || !is(l.get(spaces), b'>') {
@@ -928,6 +956,7 @@ fn unquote(l: &[u16]) -> &[u16] {
 }
 
 /// `Tokenizer.blockquote`: its `raw`'s length.
+#[cfg(not(feature = "wasm"))]
 fn blockquote(s: &[u16]) -> Result<Option<usize>> {
     let mut capture = quote_capture(s);
     if capture == 0 {
@@ -1023,6 +1052,7 @@ fn blockquote(s: &[u16]) -> Result<Option<usize>> {
 /// past its quote and list markers, with `[` and holds `]:`, outside fenced code. A fence
 /// is taken as open only while its lines keep at least its markers' width (anything less
 /// may have ended it: a definition there is assumed).
+#[cfg(not(feature = "wasm"))]
 fn may_define(raw: &[u16]) -> bool {
     let mut fence: Option<(u16, usize, usize)> = None;
     for line in raw.split(|&u| u == NL) {
@@ -1066,6 +1096,7 @@ fn may_define(raw: &[u16]) -> bool {
 }
 
 /// `Tokenizer.list`: its `raw`'s length.
+#[cfg(not(feature = "wasm"))]
 fn list(s: &[u16]) -> Result<Option<usize>> {
     let Some((_, kind, digits)) = bullet(line(s, 0), 3) else {
         return Ok(None);
@@ -1175,6 +1206,7 @@ mod tests {
 
 /// A `div` tag or a comment: an HTML block that ends a paragraph (any other may too: the
 /// exact path, by `precheck`).
+#[cfg(not(feature = "wasm"))]
 fn interrupting_html(s: &[u16]) -> bool {
     matches!(html_block(s), Ok(Some(_)))
 }

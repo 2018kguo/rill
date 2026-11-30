@@ -287,7 +287,18 @@ fn write(node: &Value, out: &mut String) -> Option<()> {
                     write(child, out)?;
                 }
             } else {
+                // hast-util-to-jsx-runtime drops whitespace-only text in table structure.
+                let table_section = matches!(tag, "table" | "thead" | "tbody" | "tfoot" | "tr");
                 for child in children {
+                    if table_section
+                        && child["type"] == "text"
+                        && child["value"]
+                            .as_str()?
+                            .trim_matches([' ', '\t', '\n', '\u{c}', '\r'])
+                            .is_empty()
+                    {
+                        continue;
+                    }
                     write(child, out)?;
                 }
             }

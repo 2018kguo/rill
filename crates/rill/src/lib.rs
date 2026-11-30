@@ -115,6 +115,8 @@ pub mod wasm {
         if bit(8) {
             options.sanitize.schema = crate::Schema::Default;
         }
+        options.legacy_tables |= bit(9);
+        options.legacy_pre |= bit(10);
         if bit(5) || bit(7) {
             let mut fields = extra.split('\0');
             let prefix = fields.next().unwrap_or_default();

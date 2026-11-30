@@ -150,6 +150,9 @@ pub struct Options {
     pub overrides: u8,
     /// A page's own pipeline (see [`setup`]).
     pub setup: u8,
+    /// What the page's dependencies do that differs between their versions (`compat::*`
+    /// bits set where the page has the older behavior).
+    pub compat: u8,
 }
 
 /// What a page's own pipeline (its engine's) does differently from Streamdown's default.
@@ -167,6 +170,20 @@ pub mod setup {
     pub const CJK: u8 = 16;
     /// No `metastring` on code.
     pub const NO_CODE_META: u8 = 32;
+}
+
+/// The `Options::compat` bits: behaviors of the page's dependencies that changed, set for the
+/// older one (the current behavior is the default).
+pub mod compat {
+    /// hast-util-raw before 9.2 (see `rill::Options::legacy_tables`): a table's whitespace
+    /// text nodes come before it.
+    pub const TABLES: u8 = 1;
+    /// hast-util-raw before 9.2 (see `rill::Options::legacy_pre`): a code block keeps its
+    /// leading blank line.
+    pub const PRE: u8 = 2;
+    /// tailwind-merge before 3.7.1: `sr-only` does not clear the margins before it (the
+    /// footnote heading keeps `mt-6 mb-2`).
+    pub const MERGE: u8 = 4;
 }
 
 /// Tags a page's `components` override. Such an element is written as an island: its
@@ -195,6 +212,7 @@ impl Default for Options {
             whole: false,
             overrides: 0,
             setup: 0,
+            compat: 0,
         }
     }
 }
@@ -226,10 +244,18 @@ pub struct Out {
     /// A page's own link rewriting: a link's `href` (normalized) to its new value, before
     /// the sanitize schema and rehype-harden check it.
     pub href: Option<Href>,
+    /// Streamdown's block split of the text, from the page's own `marked` (so it follows
+    /// the version the page installed, which a port of marked's rules cannot).
+    pub splitter: Option<Splitter>,
 }
 
 /// See [`Out::href`].
 pub type Href = std::rc::Rc<dyn Fn(&str) -> Option<String>>;
+
+/// See [`Out::splitter`]: for a text, `[0, cut, cut…]` where the blocks after the first
+/// start (UTF-16 offsets), `[1]` when Streamdown keeps the text in one block for its
+/// footnotes, `[3]` for a link definition, anything else for the exact path.
+pub type Splitter = std::rc::Rc<dyn Fn(&[u16]) -> Vec<u32>>;
 
 impl Out {
     pub fn clear(&mut self) {

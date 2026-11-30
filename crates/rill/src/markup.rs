@@ -334,7 +334,10 @@ enum Kids {
     /// A table section's children without whitespace text.
     Rows(NodeId),
     /// `footnote_items[entry].1[at..]`.
-    Footnotes { entry: usize, at: usize },
+    Footnotes {
+        entry: usize,
+        at: usize,
+    },
 }
 
 /// What the static HTML writer accumulates for one static element.
@@ -830,7 +833,11 @@ impl<'t, 's> Markup<'_, 't, 's, '_> {
                     // The text around the value has nothing to escape either.
                     out.push(' ');
                     out.push_str(name);
-                    out.push_str(if ssr { "=\"text-align:" } else { "=\"text-align: " });
+                    out.push_str(if ssr {
+                        "=\"text-align:"
+                    } else {
+                        "=\"text-align: "
+                    });
                     escape(out, value, ssr);
                     out.push_str(if ssr { "\"" } else { ";\"" });
                     return;

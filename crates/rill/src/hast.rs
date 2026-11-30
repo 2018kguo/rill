@@ -398,7 +398,6 @@ fn trim_lines<'s>(value: &Cow<'s, str>) -> Cow<'s, str> {
     Cow::Owned(out)
 }
 
-
 /// The id footnote hrefs use for `id`, an uppercased identifier.
 fn footnote_safe_id(id: &str) -> String {
     normalize_uri(Cow::Owned(id.to_lowercase())).into_owned()
@@ -2309,6 +2308,10 @@ struct Finisher<'a, 's> {
     harden: &'a Harden,
     /// How many `table` elements enclose the current one.
     table_depth: usize,
+    /// See [`Options::legacy_tables`].
+    legacy_tables: bool,
+    /// See [`Options::legacy_pre`].
+    legacy_pre: bool,
 }
 
 /// The elements a table is made of: parse5 foster-parents text out of them, and
@@ -2318,22 +2321,49 @@ pub(crate) fn table_section(tag: &str) -> bool {
 }
 
 impl<'s> Finisher<'_, 's> {
-    /// Removes text parse5 foster-parents out of table structure, in document order.
+    /// Removes text parse5 foster-parents out of table structure, in document order: all
+    /// of it before hast-util-raw 9.2, and from then on a run of adjacent text nodes only
+    /// when something in it is not whitespace (the parser keeps whitespace in the table).
     fn take_foster(&mut self, element: NodeId, out: &mut Vec<NodeId>) {
         let mut kept = EMPTY;
+        let mut run: Vec<NodeId> = Vec::new();
+        let legacy = self.legacy_tables;
         let mut cursor = self.tree.nodes[element as usize].first;
+        // A run of text nodes: fostered whole, or kept whole.
+        let flush = |tree: &mut Tree<'s>,
+                     run: &mut Vec<NodeId>,
+                     kept: &mut Chain,
+                     out: &mut Vec<NodeId>| {
+            let fostered = legacy
+                || run.iter().any(|&text| {
+                    matches!(&tree.nodes[text as usize].kind, NodeKind::Text(value)
+                        if !value.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | 0x0C | b'\r')))
+                });
+            for text in run.drain(..) {
+                if fostered {
+                    out.push(text);
+                } else {
+                    tree.append(kept, text);
+                }
+            }
+        };
         while cursor != NIL {
             let next = self.tree.nodes[cursor as usize].next;
             match &self.tree.nodes[cursor as usize].kind {
-                NodeKind::Text(_) => out.push(cursor),
+                NodeKind::Text(_) => run.push(cursor),
                 NodeKind::Element { tag, .. } if table_section(tag) => {
+                    flush(&mut *self.tree, &mut run, &mut kept, out);
                     self.take_foster(cursor, out);
                     self.tree.append(&mut kept, cursor);
                 }
-                _ => self.tree.append(&mut kept, cursor),
+                _ => {
+                    flush(&mut *self.tree, &mut run, &mut kept, out);
+                    self.tree.append(&mut kept, cursor);
+                }
             }
             cursor = next;
         }
+        flush(&mut *self.tree, &mut run, &mut kept, out);
         self.tree.set_children(element, kept);
     }
 
@@ -2408,6 +2438,9 @@ impl<'s> Finisher<'_, 's> {
             .into_iter()
             .filter_map(|(key, value)| round_trip(key, value).map(|value| (key, value)))
             .collect();
+        if tag == "pre" && !self.legacy_pre {
+            self.drop_pre_newline(ix);
+        }
         let table = usize::from(tag == "table");
         self.table_depth += table;
         self.children(ix);
@@ -2428,6 +2461,42 @@ impl<'s> Finisher<'_, 's> {
         *props = sanitize_props(tag, std::mem::take(props), self.sanitize);
         if self.harden(ix, tag) {
             self.tree.append(out, ix);
+        }
+    }
+
+    /// One line feed at the start of a `pre`'s text (in its `code`, as markdown makes it) is
+    /// ignored by the HTML parser from hast-util-raw 9.2: see [`Options::legacy_pre`].
+    fn drop_pre_newline(&mut self, pre: NodeId) {
+        let first = self.tree.nodes[pre as usize].first;
+        if first == NIL {
+            return;
+        }
+        let holder = match &self.tree.nodes[first as usize].kind {
+            NodeKind::Element { tag: "code", .. } => first,
+            _ => pre,
+        };
+        let text = self.tree.nodes[holder as usize].first;
+        if text == NIL {
+            return;
+        }
+        let NodeKind::Text(value) = &mut self.tree.nodes[text as usize].kind else {
+            return;
+        };
+        if !value.starts_with('\n') {
+            return;
+        }
+        match value {
+            std::borrow::Cow::Borrowed(text) => *value = std::borrow::Cow::Borrowed(&text[1..]),
+            std::borrow::Cow::Owned(text) => {
+                text.remove(0);
+            }
+        }
+        if value.is_empty() {
+            let next = self.tree.nodes[text as usize].next;
+            self.tree.nodes[holder as usize].first = next;
+            if next == NIL {
+                self.tree.nodes[holder as usize].last = NIL;
+            }
         }
     }
 
@@ -2724,6 +2793,14 @@ pub struct Options {
     pub close_open_raw: bool,
     /// A piece of a text with footnotes (see [`Footnotes`]).
     pub footnotes: Footnotes,
+    /// hast-util-raw before 9.2: the HTML parser takes every text node out of a table's
+    /// structure (whitespace between its rows too) and puts it before the table. From
+    /// 9.2 only text with something other than whitespace in it goes, and the whitespace
+    /// stays where the document has it (to be dropped from the JSX).
+    pub legacy_tables: bool,
+    /// hast-util-raw before 9.2 keeps a code block's leading line ending; from 9.2 the
+    /// parser's "ignore a line feed after `<pre>`" reaches past the `<code>` and drops one.
+    pub legacy_pre: bool,
 }
 
 /// What a piece of a text with footnotes needs from the pieces before it, so that it
@@ -2756,6 +2833,8 @@ impl Default for Options {
             plugins: Vec::new(),
             close_open_raw: false,
             footnotes: Footnotes::default(),
+            legacy_tables: false,
+            legacy_pre: false,
         }
     }
 }
@@ -3184,6 +3263,8 @@ pub(crate) fn build<'s>(source: &'s str, options: &Options) -> Result<Built<'s>,
         sanitize: &options.sanitize,
         harden: &options.harden,
         table_depth: 0,
+        legacy_tables: options.legacy_tables,
+        legacy_pre: options.legacy_pre,
     }
     .children(root);
     if let Some(slug) = &options.slug {
