@@ -5,8 +5,6 @@ import { blockCuts } from "./blocks.ts";
 import { legacyMerge, legacyPre, legacyTables } from "./compat.ts";
 import { type StreamModule, type StreamSession as Session } from "./stream-dom.ts";
 
-export { createStreamRenderer, type StreamRenderer } from "./stream-dom.ts";
-
 export type StreamGlue = {
   default(options: { module_or_path: unknown }): Promise<unknown>;
   initSync(options: { module: BufferSource | WebAssembly.Module }): unknown;
@@ -82,10 +80,24 @@ let loadingIslands: Promise<void> | undefined;
 /** The islands' renderer (for `components`) once loaded, else `null`. */
 export const loadedIslands = (): Islands | null => islands;
 
-/** Registers the islands' renderer, for an entry that bundles it anyway. */
-export function setIslands(module: Islands): void {
-  islands = module;
-  loadingIslands = Promise.resolve();
+type View = typeof import("./stream-view.ts");
+let view: View | null = null;
+let loadingView: Promise<void> | undefined;
+
+/** The streaming root's view (its component and DOM renderer) once loaded, else `null`. */
+export const loadedView = (): View | null => view;
+
+/** Loads the view on first use, so a page that has not streamed a message does not carry it. */
+export function loadView(): Promise<void> {
+  loadingView ??= import("./stream-view.ts")
+    .then((module) => {
+      view = module;
+      changed();
+    })
+    .catch(() => {
+      loadingView = undefined;
+    });
+  return loadingView;
 }
 
 export function loadIslands(): Promise<void> {
@@ -170,5 +182,6 @@ export function loadStream(): Promise<void> {
 export async function initStream(wasm: BufferSource | WebAssembly.Module): Promise<void> {
   const glue = (await import("../wasm/rill_stream.js")) as StreamGlue;
   glue.initSync({ module: wasm });
+  await Promise.all([loadView(), loadIslands()]);
   ready(glue);
 }

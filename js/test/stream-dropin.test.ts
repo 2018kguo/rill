@@ -11,8 +11,8 @@ const { Streamdown } = await import("streamdown");
 const { initStream } = await import("../src/stream.ts");
 const { Streamdown: RillStreamdown, blockRenders } = await import("../src/streamdown.ts");
 const { Streamdown: LightStreamdown } = await import("../src/stream-entry.ts");
-const { loadIslands } = await import("../src/stream.ts");
-await loadIslands();
+const { loadIslands, loadView } = await import("../src/stream.ts");
+await Promise.all([loadIslands(), loadView()]);
 
 await initStream(readFileSync(new URL("../wasm/rill_stream_bg.wasm", import.meta.url)));
 
