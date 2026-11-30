@@ -112,6 +112,9 @@ export function loadIslands(): Promise<void> {
   return loadingIslands;
 }
 
+/** The parts a streamed message renders with (its view and islands), loaded together. */
+export const loadStreamParts = (): Promise<unknown> => Promise.all([loadView(), loadIslands()]);
+
 /** Streamdown's class merge (`twMerge(clsx(...))`) once loaded, else `null`. */
 export const loadedMerge = (): Merge | null => merge;
 
@@ -182,6 +185,6 @@ export function loadStream(): Promise<void> {
 export async function initStream(wasm: BufferSource | WebAssembly.Module): Promise<void> {
   const glue = (await import("../wasm/rill_stream.js")) as StreamGlue;
   glue.initSync({ module: wasm });
-  await Promise.all([loadView(), loadIslands()]);
+  await loadStreamParts();
   ready(glue);
 }
