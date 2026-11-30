@@ -739,7 +739,7 @@ function parseRootStyle(rootStyle: string): Record<string, string> {
 }
 
 /** lib/use-pinned-scroll.ts `resolveMaxHeight`. */
-export function resolveMaxHeight(
+function resolveMaxHeight(
   maxHeight: number | string | undefined
 ): string | undefined {
   if (

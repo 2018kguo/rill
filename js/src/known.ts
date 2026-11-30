@@ -9,7 +9,7 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified, type Pluggable } from "unified";
 
-import type { HastNode, Rill, Syntax } from "./core.ts";
+import type { Rill, Syntax } from "./core.ts";
 
 /** What rill renders a page's lists with, and the entry that renders their math. */
 export type Known = { syntax: Syntax; katex: Pluggable | undefined };
@@ -392,4 +392,3 @@ function externalLinksOptions(options: unknown): Syntax["externalLinks"] | null 
   return { target: target ?? "", rel: resolvedRel as string[], protocols: resolvedProtocols as string[] };
 }
 
-export type { HastNode };

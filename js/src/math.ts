@@ -68,12 +68,6 @@ export function mathFragments(plugins: PluggableList): (nodes: Node[]) => Node[]
   return rewrite;
 }
 
-/** `mathFragments` as a rehype plugin, for running it with unified. */
-export function rehypeMathFragments(plugins: PluggableList) {
-  const rewrite = mathFragments(plugins);
-  return () => (tree: Node) => ({ ...tree, children: rewrite(tree.children ?? []) });
-}
-
 /** The element rehype-katex replaces for `element`: itself, or the `<pre>` around a
  * ```math block's `<code>`. `undefined` when it holds no math. */
 function mathScope(element: Node): Node | undefined {

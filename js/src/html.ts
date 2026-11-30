@@ -47,7 +47,7 @@ let scratch: HTMLElement | undefined;
 const cssomCache = new Map<string, string>();
 
 /** The `style` attribute React leaves for `style` (an object of React style names). */
-export function styleAttribute(
+function styleAttribute(
   style: Record<string, string>,
   ssr: boolean
 ): string {

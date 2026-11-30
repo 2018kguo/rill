@@ -89,7 +89,7 @@ function overridesOf(components: unknown): number {
 
 type Props = Record<string, unknown>;
 
-export function streamEligible(props: Props): boolean {
+function streamEligible(props: Props): boolean {
   if (
     typeof props.children !== "string" ||
     props.mode === "static" ||

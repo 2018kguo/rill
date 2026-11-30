@@ -28,15 +28,16 @@ export type IslandEnv = {
 const cn = createCn(undefined);
 const shell = shellLabels("");
 
-const template = typeof document === "undefined" ? null : document.createElement("template");
+let template: HTMLTemplateElement | undefined;
 const parsed = new Map<string, Element>();
 
 /** The element an open tag (or, for a static subtree, its whole HTML) parses to. */
 function parse(html: string, whole: boolean): Element {
   let element = parsed.get(html);
   if (element === undefined) {
-    template!.innerHTML = whole ? html : `${html}</${html.slice(1, html.search(/[\s>]/))}>`;
-    element = template!.content.firstElementChild!;
+    template ??= document.createElement("template");
+    template.innerHTML = whole ? html : `${html}</${html.slice(1, html.search(/[\s>]/))}>`;
+    element = template.content.firstElementChild!;
     parsed.set(html, element);
   }
   return element;

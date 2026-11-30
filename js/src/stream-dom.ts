@@ -611,7 +611,7 @@ function remove(root: Root, parent: Node, next: ChildNode | null) {
  * at the end of `parent`: how many nodes it added to `parent` itself.
  */
 function build(root: Root, parent: Element, start: number, end: number, text: number) {
-  const { u32, tags, origins, input } = root;
+  const { u32, origins, input } = root;
   const document = parent.ownerDocument;
   let node: Node = parent;
   let added = 0;

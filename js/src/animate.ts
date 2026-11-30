@@ -11,7 +11,7 @@ import type { AnimatePass } from "./core.ts";
 type AnimatePlugin = ReturnType<typeof createAnimatePlugin>;
 
 /** Streamdown's `AnimateTimeline`. */
-export type Timeline = {
+type Timeline = {
   beginPass(now: number): void;
   commitPass(): void;
   mark(): number;
@@ -26,7 +26,7 @@ const MIN_STAGGER_STEP_MS = 4;
 const now = (): number => (typeof performance === "undefined" ? Date.now() : performance.now());
 
 /** lib/animate.ts `createAnimateTimeline`, line for line. */
-export function createTimeline(maxBacklogMs?: number): Timeline {
+function createTimeline(maxBacklogMs?: number): Timeline {
   const maxBacklog = maxBacklogMs ?? MAX_ANIMATION_BACKLOG_MS;
   let committedNextStartAt = 0;
   let passNextStartAt = 0;
