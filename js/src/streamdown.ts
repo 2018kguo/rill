@@ -15,7 +15,7 @@
 // Streamdown's own `Block`, the same way.
 import { twMerge } from "tailwind-merge";
 
-import { legacyTables } from "./compat.ts";
+import { legacyFootnotes, legacyMerge, legacyPre, legacyTables } from "./compat.ts";
 import { detectLegacy } from "./compat-detect.ts";
 import {
   cloneElement,
@@ -169,6 +169,16 @@ export { useRill } from "./react.ts";
 // The streaming renderer for Streamdown's default setup: loaded on first use, or from
 // its bytes where the page serves the WebAssembly itself.
 export { initStream, loadStream } from "./stream.ts";
+
+/** Which behaviors of the installed Streamdown dependencies rill follows (older versions
+ * than the ones rill renders by default): for a harness that runs rill's native build
+ * beside the page's JavaScript pipeline. */
+export const legacyBehaviors = () => ({
+  tables: legacyTables(),
+  pre: legacyPre(),
+  merge: legacyMerge(),
+  footnotes: legacyFootnotes(),
+});
 export {
   setFallbackListener,
   type FallbackListener,
