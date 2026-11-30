@@ -117,6 +117,8 @@ pub mod wasm {
         }
         options.legacy_tables |= bit(9);
         options.legacy_pre |= bit(10);
+        options.legacy_merge |= bit(11);
+        options.legacy_footnotes |= bit(12);
         if bit(5) || bit(7) {
             let mut fields = extra.split('\0');
             let prefix = fields.next().unwrap_or_default();
@@ -186,6 +188,7 @@ pub mod wasm {
             incomplete: flags & 16 != 0,
             spine: flags & 4 != 0,
             deep: flags & 32 != 0,
+            legacy_merge: options.legacy_merge,
             animate: animation(animate, timing),
         };
         Ok(match crate::markup(source, &options, &markup) {

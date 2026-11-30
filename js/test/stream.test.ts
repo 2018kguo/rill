@@ -8,12 +8,13 @@ import { test } from "node:test";
 
 import { mount } from "./dom.ts";
 
-const { Streamdown, defaultRehypePlugins } = await import("streamdown");
+const { Streamdown, defaultRehypePlugins, defaultRemarkPlugins } = await import("streamdown");
 // What the page's Streamdown does with a table's whitespace (the sessions follow it).
-const { detectLegacy, legacyMerge, legacyPre, legacyTables } = await import("../src/compat.ts");
+const { legacyMerge, legacyPre, legacyTables } = await import("../src/compat.ts");
+const { detectLegacy } = await import("../src/compat-detect.ts");
 const { twMerge } = await import("tailwind-merge");
 const { blockSplitter } = await import("../src/stream.ts");
-detectLegacy(defaultRehypePlugins.raw, twMerge);
+detectLegacy(defaultRehypePlugins.raw, twMerge, Object.values(defaultRemarkPlugins));
 const { createStreamRenderer } = await import("../src/stream-dom.ts");
 const { Stream, streamMemory, streamTags } = createRequire(import.meta.url)("../stream-wasm/rill_stream.js");
 

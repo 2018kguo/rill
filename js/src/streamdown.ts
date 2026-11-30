@@ -15,7 +15,8 @@
 // Streamdown's own `Block`, the same way.
 import { twMerge } from "tailwind-merge";
 
-import { detectLegacy, legacyTables } from "./compat.ts";
+import { legacyTables } from "./compat.ts";
+import { detectLegacy } from "./compat-detect.ts";
 import {
   cloneElement,
   createContext,
@@ -624,7 +625,7 @@ function healingBlock(component: ComponentType<BlockProps>): ComponentType<Block
 // ---------------------------------------------------------------------------------
 
 // How the page's `rehype-raw` treats tables and code blocks (see compat.ts), before anything renders.
-detectLegacy(defaultRehypePlugins.raw, twMerge);
+detectLegacy(defaultRehypePlugins.raw, twMerge, Object.values(defaultRemarkPlugins));
 const REMARK_DEFAULTS = Object.values(defaultRemarkPlugins);
 const REHYPE_DEFAULTS = Object.values(defaultRehypePlugins);
 /** Block props that reach Streamdown's Markdown and change its output. */

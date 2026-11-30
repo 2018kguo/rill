@@ -279,14 +279,11 @@ const reuseParsedBlocks = (
   // tail's first bracket closes such a label with `]:`.
   if (label && closesLabel(input, verifiedLength)) return null;
   // A block's end (its trailing blank lines) depends on the text up to the next one: the
-  // text must keep some of that. The two blocks after the kept ones must be kept whole: a
-  // text that is cut back (or edited) may keep only the start of what followed, which
-  // can mean something else without the rest (a lone `*` continues a list, `*a*` does
-  // not). Streaming only ever appends, so the blocks it settles are further behind.
-  let after = verifiedLength;
-  for (let index = stableCount; index < stableCount + 2; index += 1) {
-    after += (previous.blocks[index] ?? "").length;
-  }
+  // text must keep some of that, and all of the block after the kept ones. A text that is cut
+  // back (or edited) may keep only the start of what followed, which can mean something
+  // else without the rest (a lone `*` continues a list, `*a*` does not). Streaming only
+  // appends, so the first block after the kept ones is whole in both texts.
+  const after = verifiedLength + (previous.blocks[stableCount] ?? "").length;
   if (after > kept || !/\S/.test(input.slice(verifiedLength, kept))) return null;
   const tail = lexBlocks(input.slice(verifiedLength));
   return {

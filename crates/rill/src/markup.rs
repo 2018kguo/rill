@@ -27,6 +27,8 @@ use crate::text::js_blank;
 /// The `<Streamdown>` props the markup depends on.
 #[derive(Clone, Debug, Default)]
 pub struct MarkupOptions {
+    /// See [`crate::Options::legacy_merge`].
+    pub legacy_merge: bool,
     /// `prefix`: Tailwind's prefix, put before every class Streamdown's `cn` returns.
     pub prefix: String,
     /// `linkSafety.enabled`: links render as buttons that open a confirmation.
@@ -544,7 +546,25 @@ impl<'t, 's> Markup<'_, 't, 's, '_> {
             _ => "",
         };
         let mut joined = String::with_capacity(base.len() + 1 + own.len());
-        joined.push_str(base);
+        // tailwind-merge 3.7.1: `sr-only` clears the margins before it.
+        if !self.options.legacy_merge && own.split_whitespace().any(|class| class == "sr-only") {
+            for class in base.split_whitespace() {
+                let name = class.rsplit(':').next().unwrap_or(class);
+                let name = name.strip_prefix('-').unwrap_or(name);
+                let margin = name.starts_with("m-")
+                    || (name.starts_with('m')
+                        && name[1..].starts_with(['t', 'r', 'b', 'l', 'x', 'y', 's', 'e'])
+                        && name[2..].starts_with('-'));
+                if !margin {
+                    if !joined.is_empty() {
+                        joined.push(' ');
+                    }
+                    joined.push_str(class);
+                }
+            }
+        } else {
+            joined.push_str(base);
+        }
         if !own.is_empty() {
             joined.push(' ');
             joined.push_str(own);

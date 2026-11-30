@@ -467,6 +467,8 @@ struct ToHast<'t, 's> {
     math: bool,
     /// A comment still streaming is simple too (see [`Options::close_open_raw`]).
     open_comments: bool,
+    /// See [`Options::legacy_footnotes`].
+    legacy_footnotes: bool,
     /// Whether each list converted so far is loose.
     loose_lists: HashMap<NodeId, bool>,
 }
@@ -995,6 +997,18 @@ impl<'s> ToHast<'_, 's> {
 
     fn footer(&mut self) -> Option<NodeId> {
         let mut items = EMPTY;
+        // From mdast-util-to-hast 13.2.2 every definition is rendered before any
+        // back-reference is made (and so before any count is read).
+        let mut rendered: Vec<Chain> = Vec::new();
+        if !self.legacy_footnotes {
+            for reference_index in 0.. {
+                let Some(calls) = self.footnote_calls.get(reference_index) else {
+                    break;
+                };
+                let definition = self.footnotes.get(&calls.id).copied();
+                rendered.push(definition.map_or(EMPTY, |definition| self.all(definition)));
+            }
+        }
         // Rendering a definition can cite footnotes not seen yet, which join the order
         // and get their own item, so the length is read on every pass.
         for reference_index in 0.. {
@@ -1005,7 +1019,16 @@ impl<'s> ToHast<'_, 's> {
                 continue;
             };
             let safe_id = footnote_safe_id(&calls.id);
-            let mut content = self.all(definition);
+            let mut content = if self.legacy_footnotes {
+                self.all(definition)
+            } else {
+                std::mem::replace(
+                    rendered
+                        .get_mut(reference_index)
+                        .expect("every definition was rendered"),
+                    EMPTY,
+                )
+            };
             // Read after rendering the definition, which can cite its own footnote.
             let count = self.footnote_calls[reference_index].count;
             let mut back = EMPTY;
@@ -1149,6 +1172,7 @@ fn convert<'s>(mdast: &mdast::Tree<'s>, options: &Options) -> Converted<'s> {
         code_meta: options.code_meta,
         math: false,
         open_comments: close_open_raw,
+        legacy_footnotes: options.legacy_footnotes,
         loose_lists: HashMap::new(),
     };
     state.collect(mdast::Tree::ROOT);
@@ -1169,7 +1193,7 @@ fn convert<'s>(mdast: &mdast::Tree<'s>, options: &Options) -> Converted<'s> {
     }
     if state.simple_raw
         && !state.raw_boundary
-        && !pair_simple_raw(&mut state.hast, root, close_open_raw)
+        && !pair_simple_raw(&mut state.hast, root, close_open_raw, !options.legacy_pre)
     {
         state.raw_boundary = true;
     }
@@ -1739,11 +1763,11 @@ fn simple_raw_at(tree: &Tree<'_>, ix: NodeId) -> Option<SimpleRaw> {
 /// paragraph, table cell, list item or heading end with it, as parse5 ends them (what a
 /// streaming answer holds while `<sup>1` waits for its `</sup>`). Those elements get no
 /// position, which only [`crate::markup`] (`Options::close_open_raw`) can ignore.
-fn pair_simple_raw(tree: &mut Tree<'_>, parent: NodeId, close_open: bool) -> bool {
+fn pair_simple_raw(tree: &mut Tree<'_>, parent: NodeId, close_open: bool, skip_lf: bool) -> bool {
     if !raw_tags_pair(tree, parent, close_open) {
         return false;
     }
-    rewrite_simple_raw(tree, parent);
+    rewrite_simple_raw(tree, parent, skip_lf);
     true
 }
 
@@ -1828,7 +1852,7 @@ fn raw_tags_pair(tree: &Tree<'_>, parent: NodeId, close_open: bool) -> bool {
     })
 }
 
-fn rewrite_simple_raw(tree: &mut Tree<'_>, parent: NodeId) {
+fn rewrite_simple_raw(tree: &mut Tree<'_>, parent: NodeId, skip_lf: bool) {
     // The element each open tag started, with the children gathered for it so far; the
     // first entry gathers `parent`'s own.
     let mut levels = vec![(parent, EMPTY)];
@@ -1836,9 +1860,27 @@ fn rewrite_simple_raw(tree: &mut Tree<'_>, parent: NodeId) {
     // After a comment still streaming: it ends where the raw node ends and is gone before
     // the text around it is joined, so that text is one node, as in Streamdown's tree.
     let mut joins = false;
+    // From hast-util-raw 9.2 (`skip_lf`), the parser ignores a line feed at the start of
+    // the text after a `<listing>` start tag, as it does after `<pre>`.
+    let mut after_listing = false;
     while cursor != NIL {
         let next = tree.nodes[cursor as usize].next;
         let mut keep = Some(cursor);
+        if after_listing && let NodeKind::Text(value) = &mut tree.nodes[cursor as usize].kind {
+            after_listing = false;
+            if value.starts_with('\n') {
+                match value {
+                    Cow::Borrowed(text) => *value = Cow::Borrowed(&text[1..]),
+                    Cow::Owned(text) => {
+                        text.remove(0);
+                    }
+                }
+                if value.is_empty() {
+                    cursor = next;
+                    continue;
+                }
+            }
+        }
         match simple_raw_at(tree, cursor) {
             Some(SimpleRaw::Comment) if SimpleRaw::open_comment(raw_value(tree, cursor)) => {
                 keep = None;
@@ -1867,8 +1909,12 @@ fn rewrite_simple_raw(tree: &mut Tree<'_>, parent: NodeId) {
             // Kept raw: it separates the text around it, as parse5's comment node does
             // (and a wrapper's tags, which put the text on each side in another
             // parent), and sanitize then drops it.
-            Some(SimpleRaw::Comment | SimpleRaw::WrapOpen | SimpleRaw::WrapClose) => {}
-            None => rewrite_simple_raw(tree, cursor),
+            Some(SimpleRaw::WrapOpen) => {
+                after_listing = skip_lf
+                    && wrapper_name(raw_value(tree, cursor)).eq_ignore_ascii_case("listing");
+            }
+            Some(SimpleRaw::Comment | SimpleRaw::WrapClose) => {}
+            None => rewrite_simple_raw(tree, cursor, skip_lf),
         }
         if let Some(node) = keep {
             let (_, children) = levels.last_mut().expect("the parent's level stays");
@@ -2801,6 +2847,13 @@ pub struct Options {
     /// hast-util-raw before 9.2 keeps a code block's leading line ending; from 9.2 the
     /// parser's "ignore a line feed after `<pre>`" reaches past the `<code>` and drops one.
     pub legacy_pre: bool,
+    /// mdast-util-to-hast before 13.2.2 renders each footnote definition and reads its reference
+    /// count straight after, so a reference made inside a later definition is not counted in
+    /// the back-references of an earlier one; from 13.2.2 every definition is rendered first.
+    pub legacy_footnotes: bool,
+    /// tailwind-merge before 3.7.1: `sr-only` leaves the margins before it in a merged class
+    /// (the footnote heading keeps `mt-6 mb-2`); from 3.7.1 it clears them.
+    pub legacy_merge: bool,
 }
 
 /// What a piece of a text with footnotes needs from the pieces before it, so that it
@@ -2835,6 +2888,8 @@ impl Default for Options {
             footnotes: Footnotes::default(),
             legacy_tables: false,
             legacy_pre: false,
+            legacy_merge: false,
+            legacy_footnotes: false,
         }
     }
 }
