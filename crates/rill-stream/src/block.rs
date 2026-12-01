@@ -50,6 +50,8 @@ enum Kind {
     Footnote {
         label: (u32, u32),
     },
+    /// An HTML block (at the top level): a `div` it opens or closes, or a comment.
+    Html(crate::marked::Html),
 }
 
 struct Node {
@@ -658,7 +660,45 @@ impl<'s> Parser<'s> {
                 self.fence = Some((code, fence, length, spaces));
                 return Ok(());
             }
-            b'<' => return Err(Fallback), // HTML
+            b'<' => {
+                if let Some((html, _)) =
+                    crate::marked::html_block(&self.source[line_start + pos + spaces..])?
+                {
+                    // ponytail: HTML in a container, or right after other content (a quote's
+                    // or a paragraph's lazy lines, which marked and the HTML5 parser take
+                    // apart in ways only the exact path follows): it starts a block, after a
+                    // blank line.
+                    let blank = |text: &[u16]| {
+                        text.iter()
+                            .all(|&unit| matches!(unit, 0x09 | 0x0A | 0x0D | 0x20))
+                    };
+                    let after_blank = {
+                        let before = &self.source[..line_start];
+                        let before = &before[..before
+                            .iter()
+                            .rposition(|&unit| unit != 0x20 && unit != 0x09)
+                            .map_or(0, |at| at + 1)];
+                        before.is_empty() || {
+                            let upto = &before[..before.len() - 1];
+                            let line = upto
+                                .iter()
+                                .rposition(|&unit| unit == 0x0A)
+                                .map_or(0, |at| at + 1);
+                            blank(&upto[line..])
+                        }
+                    };
+                    if self.stack.len() > 1 || !after_blank {
+                        return Err(Fallback);
+                    }
+                    self.para = None;
+                    self.table = None;
+                    let node = self.add(0, Kind::Html(html), line_start, line_start + pos + spaces);
+                    self.nodes[node as usize].end = end;
+                    self.lazy = false;
+                    self.blank = false;
+                    return Ok(());
+                }
+            }
             b'[' if self.para.is_none() && may_define(rest) => {
                 // A link definition (one line, in a text kept whole): recorded, not shown.
                 let at = line_start + pos + spaces;
@@ -733,7 +773,7 @@ impl<'s> Parser<'s> {
             b'>' => true,
             b'#' => atx(rest).is_some(),
             b'`' | b'~' => fence_open(rest).is_some(),
-            b'<' => return Err(Fallback),
+            b'<' => crate::marked::html_block(rest)?.is_some(),
             b'*' | b'-' | b'_' if thematic(rest) => true,
             _ => list_marker(rest)?.is_some_and(|marker| {
                 marker.content.is_some() && (!marker.ordered || marker.start == 1)
@@ -969,6 +1009,33 @@ fn blank_between(source: &[u16], end: usize, start: usize) -> bool {
             >= 2
 }
 
+/// Whether Streamdown keeps `source` in one block (and for its footnotes, rather than
+/// only its link definitions), and where it cuts it otherwise: the page's own `marked`
+/// decides (`Out::splitter`); a build without one (native tests) uses the port in
+/// [`crate::marked`], and the wasm build takes the exact path.
+fn split_blocks(source: &[u16], out: &Out) -> Result<(bool, bool, Vec<usize>)> {
+    if let Some(split) = &out.splitter {
+        return match split(source).as_slice() {
+            [0, cuts @ ..] => Ok((false, false, cuts.iter().map(|&cut| cut as usize).collect())),
+            [1] => Ok((true, true, Vec::new())),
+            [3] => Ok((true, false, Vec::new())),
+            _ => Err(Fallback),
+        };
+    }
+    #[cfg(not(feature = "wasm"))]
+    {
+        if crate::marked::footnotes(source) {
+            return Ok((true, true, Vec::new()));
+        }
+        Ok(match crate::marked::cuts(source)? {
+            Some(cuts) => (false, false, cuts),
+            None => (true, false, Vec::new()),
+        })
+    }
+    #[cfg(feature = "wasm")]
+    Err(Fallback)
+}
+
 /// Renders `source` as blocks into `out`, each of Streamdown's blocks (see
 /// [`crate::marked`]) parsed on its own; each block's split, in order.
 pub(crate) fn render(
@@ -980,16 +1047,8 @@ pub(crate) fn render(
 ) -> Result {
     // A text with footnotes or link definitions is one block (Streamdown's), rendered
     // whole on each update: its calls number themselves across it.
-    let footnotes = crate::marked::footnotes(source);
-    let mut whole = out.options.whole || footnotes;
-    let cuts = if whole {
-        Vec::new()
-    } else if let Some(cuts) = crate::marked::cuts(source)? {
-        cuts
-    } else {
-        whole = true;
-        Vec::new()
-    };
+    let (mut whole, footnotes, cuts) = split_blocks(source, out)?;
+    whole |= out.options.whole;
     if whole && !out.options.whole {
         out.flipped = true;
         return Ok(());
@@ -1079,6 +1138,7 @@ pub(crate) fn render(
             scratch: Vec::new(),
             incomplete,
             checkbox: None,
+            divs: 0,
         };
         // The root's children (footnote definitions render after them).
         let roots: Vec<u32> = writer
@@ -1123,8 +1183,12 @@ pub(crate) fn render(
                 .position(|&word| word & 3 == kind::OPEN || word & 3 == kind::VOID)
                 .map(|offset| at + offset);
         }
+        // (The footnotes section is a child of the root, so inside a `<div>` left open.)
         if whole && let Some(at) = writer.footnotes(!roots.is_empty())? {
             last_element = Some(at);
+        }
+        for _ in 0..std::mem::take(&mut writer.divs) {
+            writer.out.close();
         }
         if wrap > 0 {
             writer.out.close();
@@ -1161,14 +1225,21 @@ const CODE_ACTIONS: &str = r#"<div class="pointer-events-none absolute top-2 rig
 /// A table's controls: Streamdown's copy, download and fullscreen buttons.
 const TABLE_CONTROLS: &str = r#"<div class="flex items-center justify-end gap-1"><div class="relative"><button class="cursor-pointer p-1 text-muted-foreground transition-all hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50" title="Copy table" type="button"><svg aria-hidden="true" color="currentColor" height="14" stroke-linejoin="round" viewBox="0 0 16 16" width="14"><path clip-rule="evenodd" d="M2.75 0.5C1.7835 0.5 1 1.2835 1 2.25V9.75C1 10.7165 1.7835 11.5 2.75 11.5H3.75H4.5V10H3.75H2.75C2.61193 10 2.5 9.88807 2.5 9.75V2.25C2.5 2.11193 2.61193 2 2.75 2H8.25C8.38807 2 8.5 2.11193 8.5 2.25V3H10V2.25C10 1.2835 9.2165 0.5 8.25 0.5H2.75ZM7.75 4.5C6.7835 4.5 6 5.2835 6 6.25V13.75C6 14.7165 6.7835 15.5 7.75 15.5H13.25C14.2165 15.5 15 14.7165 15 13.75V6.25C15 5.2835 14.2165 4.5 13.25 4.5H7.75ZM7.5 6.25C7.5 6.11193 7.61193 6 7.75 6H13.25C13.3881 6 13.5 6.11193 13.5 6.25V13.75C13.5 13.8881 13.3881 14 13.25 14H7.75C7.61193 14 7.5 13.8881 7.5 13.75V6.25Z" fill="currentColor" fill-rule="evenodd"></path></svg></button></div><div class="relative"><button class="cursor-pointer p-1 text-muted-foreground transition-all hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50" title="Download table" type="button"><svg aria-hidden="true" color="currentColor" height="16" stroke-linejoin="round" viewBox="0 0 16 16" width="16" size="14"><path clip-rule="evenodd" d="M8.75 1V1.75V8.68934L10.7197 6.71967L11.25 6.18934L12.3107 7.25L11.7803 7.78033L8.70711 10.8536C8.31658 11.2441 7.68342 11.2441 7.29289 10.8536L4.21967 7.78033L3.68934 7.25L4.75 6.18934L5.28033 6.71967L7.25 8.68934V1.75V1H8.75ZM13.5 9.25V13.5H2.5V9.25V8.5H1V9.25V14C1 14.5523 1.44771 15 2 15H14C14.5523 15 15 14.5523 15 14V9.25V8.5H13.5V9.25Z" fill="currentColor" fill-rule="evenodd"></path></svg></button></div><button class="cursor-pointer p-1 text-muted-foreground transition-all hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50" title="View fullscreen" type="button"><svg aria-hidden="true" color="currentColor" height="16" stroke-linejoin="round" viewBox="0 0 16 16" width="16" size="14"><path clip-rule="evenodd" d="M1 5.25V6H2.5V5.25V2.5H5.25H6V1H5.25H2C1.44772 1 1 1.44772 1 2V5.25ZM5.25 14.9994H6V13.4994H5.25H2.5V10.7494V9.99939H1V10.7494V13.9994C1 14.5517 1.44772 14.9994 2 14.9994H5.25ZM15 10V10.75V14C15 14.5523 14.5523 15 14 15H10.75H10V13.5H10.75H13.5V10.75V10H15ZM10.75 1H10V2.5H10.75H13.5V5.25V6H15V5.25V2C15 1.44772 14.5523 1 14 1H10.75Z" fill="currentColor" fill-rule="evenodd"></path></svg></button></div>"#;
 
+/// A code block's lines: from hast-util-raw 9.2 without the blank line it starts with (the
+/// HTML parser ignores a line feed after `<pre>`, past the `<code>`).
+fn code_lines(lines: &[(usize, usize)], compat: u8) -> &[(usize, usize)] {
+    let legacy = compat & crate::tokens::compat::PRE != 0;
+    match lines {
+        [(start, end), rest @ ..] if !legacy && start == end && !rest.is_empty() => rest,
+        _ => lines,
+    }
+}
+
 impl Writer<'_, '_> {
     /// mdast-util-to-hast's footnote section through Streamdown's components (its list
     /// item shows a lone paragraph's content; its section drops an item with nothing
     /// but the back reference): where it opens, if any footnote was called.
     fn footnotes(&mut self, after: bool) -> Result<Option<usize>> {
-        if self.out.options.setup & crate::tokens::setup::NO_FOOTNOTES != 0 {
-            return Err(Fallback);
-        }
         if self.inline.refs.calls.is_empty() {
             return Ok(None);
         }
@@ -1178,7 +1249,16 @@ impl Writer<'_, '_> {
         let at = self.out.words.len();
         self.out
             .open_html(r#"<section class="footnotes" data-footnotes="">"#);
-        self.out.open_html(r#"<h2 class="mt-6 mb-2 font-semibold text-2xl sr-only" data-streamdown="heading-2" id="footnote-label">"#);
+        let p = crate::inline::clobber(self.out);
+        // The class tailwind-merge makes of the heading's own with `sr-only`.
+        let class = if self.out.options.compat & crate::tokens::compat::MERGE != 0 {
+            "mt-6 mb-2 font-semibold text-2xl sr-only"
+        } else {
+            "font-semibold text-2xl sr-only"
+        };
+        self.out.open_html(&format!(
+            r#"<h2 class="{class}" data-streamdown="heading-2" id="{p}footnote-label">"#
+        ));
         self.out.ascii("Footnotes");
         self.out.close();
         self.out.ascii("\n");
@@ -1192,12 +1272,13 @@ impl Writer<'_, '_> {
             let children: Vec<u32> = self.children(node).collect();
             if let Some(&last) = children.last() {
                 let id = String::from_utf16_lossy(label);
-                self.out.open_html(&format!(r#"<li class="py-1 [&amp;&gt;p]:inline" data-streamdown="list-item" id="user-content-fn-{id}">"#));
+                self.out.open_html(&format!(r#"<li class="py-1 [&amp;&gt;p]:inline" data-streamdown="list-item" id="{p}user-content-fn-{id}">"#));
+                let back = (id.clone(), index + 1);
                 let para_last = self.nodes[last as usize].kind == Kind::Para;
                 if children.len() == 1 && para_last {
                     self.inline_content(last, true)?;
                     self.out.ascii(" ");
-                    self.backrefs(count, " ");
+                    self.backrefs(count, " ", &back)?;
                 } else {
                     self.out.ascii("\n");
                     for &child in &children {
@@ -1205,7 +1286,7 @@ impl Writer<'_, '_> {
                             self.out.open(tag::P);
                             self.inline_content(child, true)?;
                             self.out.ascii(" ");
-                            self.backrefs(count, " ");
+                            self.backrefs(count, " ", &back)?;
                             self.out.close();
                         } else {
                             self.block(child, false)?;
@@ -1214,7 +1295,7 @@ impl Writer<'_, '_> {
                     }
                     if !para_last {
                         // (Each one a child of the item, line endings around.)
-                        self.backrefs(count, "\n \n");
+                        self.backrefs(count, "\n \n", &back)?;
                         self.out.ascii("\n");
                     }
                 }
@@ -1231,13 +1312,34 @@ impl Writer<'_, '_> {
         Ok(Some(at))
     }
 
-    /// A footnote's back references, one per call, `between` them.
-    fn backrefs(&mut self, count: u32, between: &str) {
+    /// A footnote's back references, one per call, `between` them; `back` is the note's
+    /// label and number.
+    fn backrefs(&mut self, count: u32, between: &str, back: &(String, usize)) -> Result<()> {
+        let island = self.out.options.overrides & crate::tokens::overrides::A != 0;
+        let id = if island {
+            crate::inline::note_id(&back.0.encode_utf16().collect::<Vec<_>>())?
+        } else {
+            String::new()
+        };
         for call in 1..=count {
             if call > 1 {
                 self.out.ascii(between);
             }
-            self.out.open_html(r#"<button class="wrap-anywhere appearance-none text-left font-medium text-primary underline data-footnote-backref" data-incomplete="false" data-streamdown="link" type="button">"#);
+            if island {
+                // The page's own `a`, as mdast-util-to-hast gives it.
+                let suffix = if call > 1 {
+                    format!("-{call}")
+                } else {
+                    String::new()
+                };
+                let number = back.1;
+                self.out.open_html(&format!(
+                    r##"{}<a href="#user-content-fnref-{id}{suffix}" data-footnote-backref="" aria-label="Back to reference {number}{suffix}" class="data-footnote-backref" target="_blank" rel="noopener noreferrer">"##,
+                    crate::tokens::ISLAND
+                ));
+            } else {
+                self.out.open_html(r#"<button class="wrap-anywhere appearance-none text-left font-medium text-primary underline data-footnote-backref" data-incomplete="false" data-streamdown="link" type="button">"#);
+            }
             self.out.text(&[0x21A9]);
             if call > 1 {
                 self.out.open_html(crate::inline::SUP);
@@ -1246,6 +1348,7 @@ impl Writer<'_, '_> {
             }
             self.out.close();
         }
+        Ok(())
     }
 
     /// Controls (Streamdown disables every one of them while the text animates).
@@ -1281,6 +1384,8 @@ struct Writer<'a, 'o> {
     incomplete: bool,
     /// A task item's checkbox, for its first paragraph.
     checkbox: Option<u32>,
+    /// The `div`s open (rehype-raw closes them at the block's end).
+    divs: u32,
 }
 
 impl Writer<'_, '_> {
@@ -1355,6 +1460,19 @@ impl Writer<'_, '_> {
             Kind::Rule => self.out.void(tag::HR),
             Kind::Code { lang, meta } => self.code(id, lang, meta),
             Kind::Table { aligns } => self.table(id, aligns)?,
+            // Sanitize drops comments and the `div`'s attributes; a closing tag with no
+            // `div` open is dropped.
+            Kind::Html(crate::marked::Html::Open) => {
+                self.out.open_html("<div>");
+                self.divs += 1;
+            }
+            Kind::Html(crate::marked::Html::Close) => {
+                if self.divs > 0 {
+                    self.out.close();
+                    self.divs -= 1;
+                }
+            }
+            Kind::Html(crate::marked::Html::Comment) => {}
         }
         Ok(())
     }
@@ -1366,13 +1484,16 @@ impl Writer<'_, '_> {
         let lines = &self.lines[first as usize..last as usize];
         let aligns = &self.aligns[aligns.0 as usize..aligns.1 as usize];
         let (columns, rows) = (aligns.len(), lines.len() - 1);
-        // mdast-util-to-hast wraps the sections, each section's rows and each row's cells.
-        let whitespace = 2
-            + usize::from(rows > 0)
-            + 2
-            + if rows > 0 { rows + 1 } else { 0 }
-            + (rows + 1) * (columns + 1);
-        self.out.repeat(b'\n', whitespace as u32);
+        // mdast-util-to-hast wraps the sections, each section's rows and each row's cells;
+        // before hast-util-raw 9.2 the HTML parser moved that whitespace before the table.
+        if self.out.options.compat & crate::tokens::compat::TABLES != 0 {
+            let whitespace = 2
+                + usize::from(rows > 0)
+                + 2
+                + if rows > 0 { rows + 1 } else { 0 }
+                + (rows + 1) * (columns + 1);
+            self.out.repeat(b'\n', whitespace as u32);
+        }
         // A page's own `table` gets the table alone (Streamdown's wrapper is its own).
         let island = self.out.options.overrides & crate::tokens::overrides::TABLE != 0;
         if island {
@@ -1440,11 +1561,23 @@ impl Writer<'_, '_> {
         };
         if self.out.options.overrides & crate::tokens::overrides::CODE != 0 {
             // mdast-util-to-hast's `code`: the value and a line ending, if any.
-            let class = if language.is_empty() { String::new() } else { format!(r#" class="language-{language}""#) };
-            let meta = if meta.0 == meta.1 || self.out.options.setup & crate::tokens::setup::NO_CODE_META != 0 { String::new() } else { format!(r#" metastring="{}""#, attribute(meta)) };
-            self.out.open_html(&format!("\u{1}<code{class}{meta}{incomplete}>"));
+            let class = if language.is_empty() {
+                String::new()
+            } else {
+                format!(r#" class="language-{language}""#)
+            };
+            let meta = if meta.0 == meta.1
+                || self.out.options.setup & crate::tokens::setup::NO_CODE_META != 0
+            {
+                String::new()
+            } else {
+                format!(r#" metastring="{}""#, attribute(meta))
+            };
+            self.out
+                .open_html(&format!("\u{1}<code{class}{meta}{incomplete}>"));
             let (first, last) = self.nodes[id as usize].lines;
-            let lines = &self.lines[first as usize..last as usize];
+            let all = self.lines;
+            let lines = code_lines(&all[first as usize..last as usize], self.out.options.compat);
             for (index, &(start, end)) in lines.iter().enumerate() {
                 if index > 0 {
                     self.out.ascii("\n");
@@ -1469,7 +1602,9 @@ impl Writer<'_, '_> {
         if self.out.options.controls {
             self.controls(CODE_ACTIONS);
         }
-        let meta = if meta.0 == meta.1 || self.out.options.setup & crate::tokens::setup::NO_CODE_META != 0 {
+        let meta = if meta.0 == meta.1
+            || self.out.options.setup & crate::tokens::setup::NO_CODE_META != 0
+        {
             String::new()
         } else {
             format!(r#" metastring="{}""#, attribute(meta))
@@ -1494,7 +1629,8 @@ impl Writer<'_, '_> {
             self.out.open_html("<code>");
         }
         let (first, last) = self.nodes[id as usize].lines;
-        let lines = &self.lines[first as usize..last as usize];
+        let all = self.lines;
+        let lines = code_lines(&all[first as usize..last as usize], self.out.options.compat);
         // Trailing empty lines are trailing line endings; the code has one line at least.
         let count = lines
             .iter()

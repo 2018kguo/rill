@@ -5,12 +5,16 @@
 //! `list`, the block rules); what the renderer does not cover yet is [`Fallback`]:
 //! HTML, definitions, indented code, math.
 
+#[cfg(not(feature = "wasm"))]
+use crate::NL;
+#[cfg(not(feature = "wasm"))]
 use crate::simd::ByteSet;
-use crate::{Fallback, NL, Result, SP, newline, run};
+use crate::{Fallback, Result, SP, newline, run};
 
 const TAB: u16 = 9;
 
 #[derive(Clone, Copy, PartialEq)]
+#[cfg(not(feature = "wasm"))]
 enum Kind {
     Space,
     Heading,
@@ -20,8 +24,10 @@ enum Kind {
     Paragraph,
     Code,
     Table,
+    Html,
 }
 
+#[cfg(not(feature = "wasm"))]
 struct Token {
     kind: Kind,
     /// Where it starts in the text lexed (meaningful at the top level only).
@@ -31,6 +37,7 @@ struct Token {
 }
 
 /// Streamdown's footnote test: `[^` then 1 to 200 of `[\w-]` then `]`.
+#[cfg(not(feature = "wasm"))]
 pub(crate) fn footnotes(text: &[u16]) -> bool {
     let mut at = 0;
     while let Some(offset) = text[at..].windows(2).position(|pair| pair == [0x5B, 0x5E]) {
@@ -50,6 +57,7 @@ pub(crate) fn footnotes(text: &[u16]) -> bool {
 
 /// The UTF-16 offsets where Streamdown's blocks of `text` start, the first excepted;
 /// `None` when marked registers a link definition (Streamdown keeps the text whole).
+#[cfg(not(feature = "wasm"))]
 pub(crate) fn cuts(text: &[u16]) -> Result<Option<Vec<usize>>> {
     let mut tokens = Vec::new();
     if lex(text, &mut tokens, false)? {
@@ -71,13 +79,230 @@ pub(crate) fn cuts(text: &[u16]) -> Result<Option<Vec<usize>>> {
             return Err(Fallback);
         }
     }
-    Ok(Some(
-        tokens
-            .iter()
-            .filter(|token| token.kind != Kind::Space && token.start > 0)
-            .map(|token| token.start)
-            .collect(),
-    ))
+    // Streamdown keeps the blocks from an HTML block with an unclosed tag to its closing
+    // tag in one (`mergeTokensIntoBlocks`'s `htmlStack`, counting tags in each block's
+    // text, code included).
+    let mut cuts = Vec::new();
+    let mut open: Option<(&[u16], usize)> = None;
+    let mut ends = tokens
+        .iter()
+        .skip(1)
+        .map(|token| token.start)
+        .chain([text.len()]);
+    for token in &tokens {
+        let raw = &text[token.start..ends.next().expect("one end a token")];
+        if let Some((tag, depth)) = &mut open {
+            *depth += count_open(raw, tag);
+            *depth = depth.saturating_sub(count_close(raw, tag));
+            if *depth == 0 {
+                open = None;
+            }
+            continue;
+        }
+        if token.kind != Kind::Space && token.start > 0 {
+            cuts.push(token.start);
+        }
+        if token.kind == Kind::Html
+            && let Some(tag) = opening_tag(raw)
+            && count_open(raw, tag) > count_close(raw, tag)
+        {
+            open = Some((tag, 1));
+        }
+    }
+    Ok(Some(cuts))
+}
+
+/// JavaScript's `\w`.
+fn word(unit: u16) -> bool {
+    unit < 0x80 && (unit as u8).is_ascii_alphanumeric() || unit == u16::from(b'_')
+}
+
+/// The tag name of Streamdown's `openingTagPattern` (`<([A-Za-z][\w:-]*)[\s>/]`).
+#[cfg(not(feature = "wasm"))]
+fn opening_tag(raw: &[u16]) -> Option<&[u16]> {
+    (0..raw.len()).find_map(|at| {
+        if raw[at] != u16::from(b'<')
+            || !raw
+                .get(at + 1)
+                .is_some_and(|&u| u < 0x80 && (u as u8).is_ascii_alphabetic())
+        {
+            return None;
+        }
+        let end = at
+            + 1
+            + raw[at + 1..]
+                .iter()
+                .take_while(|&&u| word(u) || u == 0x3A || u == 0x2D)
+                .count();
+        raw.get(end)
+            .is_some_and(|&u| js_space(u) || u == 0x3E || u == 0x2F)
+            .then(|| &raw[at + 1..end])
+    })
+}
+
+/// Matches of `<{tag}(?=[\s>/])[^>]*>` (or `</{tag}(?=[\s>])[^>]*>`), case-insensitive.
+#[cfg(not(feature = "wasm"))]
+fn tag_matches(raw: &[u16], tag: &[u16], close: bool) -> impl Iterator<Item = (usize, usize)> {
+    let lead = if close { 2 } else { 1 };
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < raw.len() {
+            let start = at;
+            at += 1;
+            let name = start + lead;
+            if raw[start] != u16::from(b'<')
+                || (close && raw.get(start + 1) != Some(&u16::from(b'/')))
+                || raw.len() < name + tag.len()
+                || !raw[name..name + tag.len()]
+                    .iter()
+                    .zip(tag)
+                    .all(|(&a, &b)| lower(a) == lower(b))
+            {
+                continue;
+            }
+            let after = name + tag.len();
+            if !raw
+                .get(after)
+                .is_some_and(|&u| js_space(u) || u == 0x3E || (!close && u == 0x2F))
+            {
+                continue;
+            }
+            if let Some(gt) = raw[after..].iter().position(|&u| u == 0x3E) {
+                at = after + gt + 1;
+                return Some((start, at));
+            }
+        }
+        None
+    })
+}
+
+fn lower(unit: u16) -> u16 {
+    if (0x41..=0x5A).contains(&unit) {
+        unit + 32
+    } else {
+        unit
+    }
+}
+
+/// `countNonSelfClosingOpenTags`.
+#[cfg(not(feature = "wasm"))]
+fn count_open(raw: &[u16], tag: &[u16]) -> usize {
+    const VOID: [&str; 14] = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+        "source", "track", "wbr",
+    ];
+    let name: String = tag.iter().map(|&u| char::from(lower(u) as u8)).collect();
+    if VOID.contains(&name.as_str()) {
+        return 0;
+    }
+    tag_matches(raw, tag, false)
+        .filter(|&(start, end)| {
+            let trimmed = raw[start..end]
+                .iter()
+                .rposition(|&u| !js_space(u))
+                .map_or(0, |at| at + 1);
+            !(trimmed >= 2 && raw[start..start + trimmed].ends_with(&[0x2F, 0x3E]))
+        })
+        .count()
+}
+
+/// `countClosingTags`.
+#[cfg(not(feature = "wasm"))]
+fn count_close(raw: &[u16], tag: &[u16]) -> usize {
+    tag_matches(raw, tag, true).count()
+}
+
+/// An HTML block this renders: a `div`'s opening tag (with attributes sanitize drops) or
+/// closing tag alone on its line, then a blank line; or a comment ending on its line.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Html {
+    Open,
+    Close,
+    Comment,
+}
+
+/// The HTML block starting `s` (a line's content, past at most 3 spaces) and its first
+/// line's length; `None` when `s` starts none; the exact path for one this does not
+/// render.
+pub(crate) fn html_block(s: &[u16]) -> Result<Option<(Html, usize)>> {
+    let first = line(s, 0);
+    let next = first.get(1).copied().unwrap_or(0);
+    if !is(first.first(), b'<')
+        || !(next < 0x80 && (next as u8).is_ascii_alphabetic()
+            || matches!(next, 0x21 | 0x2F | 0x3F))
+    {
+        return Ok(None);
+    }
+    let is_last = first.len() == s.len();
+    let blank_after = || is_last || blank(line(s, first.len() + 1));
+    let ascii = |text: &str| {
+        first.len() >= text.len()
+            && first
+                .iter()
+                .zip(text.bytes())
+                .all(|(&a, b)| lower(a) == u16::from(b))
+    };
+    if ascii("<!--") {
+        let close = first[4..].windows(3).position(|w| w == [0x2D, 0x2D, 0x3E]);
+        return match close {
+            // ponytail: text after the comment on its line.
+            Some(at) if blank(&first[4 + at + 3..]) => Ok(Some((Html::Comment, first.len()))),
+            None if is_last => Ok(Some((Html::Comment, first.len()))),
+            _ => Err(Fallback),
+        };
+    }
+    let close = next == 0x2F;
+    let name = if close { 2 } else { 1 };
+    if !ascii(if close { "</div" } else { "<div" }) {
+        return Err(Fallback); // ponytail: other tags
+    }
+    let mut at = name + 3;
+    if close {
+        at += run(&first[at..], SP);
+    } else {
+        // Attributes: `class` only (sanitize drops it).
+        loop {
+            let spaces = run(&first[at..], SP);
+            if spaces == 0 {
+                break;
+            }
+            at += spaces;
+            let attribute = &first[at..];
+            let length = attribute
+                .iter()
+                .take_while(|&&u| word(u) || matches!(u, 0x2D | 0x3A | 0x2E))
+                .count();
+            if length == 0 {
+                break;
+            }
+            if !(length == 5
+                && attribute[..5]
+                    .iter()
+                    .zip(b"class")
+                    .all(|(&a, &b)| lower(a) == u16::from(b)))
+            {
+                return Err(Fallback);
+            }
+            at += length;
+            if first.get(at) == Some(&0x3D) {
+                let quote = first.get(at + 1).copied().unwrap_or(0);
+                if !matches!(quote, 0x22 | 0x27) {
+                    return Err(Fallback);
+                }
+                let Some(end) = first[at + 2..].iter().position(|&u| u == quote) else {
+                    return Err(Fallback);
+                };
+                at += 2 + end + 1;
+            }
+        }
+    }
+    if first.get(at) != Some(&0x3E) || !blank(&first[at + 1..]) || !blank_after() {
+        return Err(Fallback);
+    }
+    Ok(Some((
+        if close { Html::Close } else { Html::Open },
+        first.len(),
+    )))
 }
 
 /// A range of units.
@@ -105,13 +330,29 @@ pub(crate) fn definition(s: &[u16]) -> Result<Option<(Range, Range, Option<Range
     while at < first.len() && !matches!(first[at], 0x5B | 0x5D) {
         at += if first[at] == 0x5C { 2 } else { 1 };
     }
+    if at >= first.len() {
+        // A label going on past the line: a definition only when it closes with `]:`
+        // before a blank line or another bracket; that is the exact path's.
+        let mut at = first.len();
+        while at < s.len() {
+            let next = line(s, at + 1);
+            if next.iter().all(|&unit| js_space(unit)) {
+                return Ok(None);
+            }
+            let mut i = 0;
+            while i < next.len() && !matches!(next[i], 0x5B | 0x5D) {
+                i += if next[i] == 0x5C { 2 } else { 1 };
+            }
+            match next.get(i) {
+                Some(&0x5D) if is(next.get(i + 1), b':') => return Err(Fallback),
+                Some(_) => return Ok(None),
+                None => at += next.len() + 1,
+            }
+        }
+        return Ok(None);
+    }
     if !is(first.get(at), b']') || !is(first.get(at + 1), b':') {
-        // A label going on past the line may close later.
-        return if at >= first.len() {
-            unsure()
-        } else {
-            Ok(None)
-        };
+        return Ok(None);
     }
     let label = &first[spaces + 1..at];
     if label.iter().all(|&unit| js_space(unit)) {
@@ -170,14 +411,18 @@ pub(crate) fn definition(s: &[u16]) -> Result<Option<(Range, Range, Option<Range
 
 /// Fallback for what may make a paragraph, heading or rule's text a token this does
 /// not lex: HTML at a line's start (after indents and quote markers). 16 units at a time, looking closer only at those characters.
+#[cfg(not(feature = "wasm"))]
 fn precheck(text: &[u16]) -> Result {
     const SET: ByteSet = ByteSet::new(b"<");
     let fails = |at: usize| {
-        text[..at]
-            .iter()
-            .rev()
-            .find(|&&u| u != SP && u != u16::from(b'>'))
-            .is_none_or(|&u| u == NL)
+        let next = text.get(at + 1).copied().unwrap_or(0);
+        (next < 0x80 && (next as u8).is_ascii_alphabetic() || matches!(next, 0x21 | 0x2F | 0x3F))
+            && crate::inline::autolink(text, at).is_none()
+            && text[..at]
+                .iter()
+                .rev()
+                .find(|&&u| u != SP && u != u16::from(b'>'))
+                .is_none_or(|&u| u == NL)
     };
     let mut chunks = text.chunks_exact(16);
     for (index, chunk) in chunks.by_ref().enumerate() {
@@ -199,6 +444,7 @@ fn precheck(text: &[u16]) -> Result {
 }
 
 /// Lexes `src` into `tokens`: whether it holds a link definition (marked's `links`).
+#[cfg(not(feature = "wasm"))]
 fn lex(src: &[u16], tokens: &mut Vec<Token>, mut clipped: bool) -> Result<bool> {
     let mut pos = 0;
     while pos < src.len() {
@@ -229,6 +475,10 @@ fn lex(src: &[u16], tokens: &mut Vec<Token>, mut clipped: bool) -> Result<bool> 
             (Kind::Blockquote, length)
         } else if let Some(length) = list(s)? {
             (Kind::List, length)
+        } else if run(first, SP) <= 3
+            && let Some((_, length)) = html_block(&s[run(first, SP)..])?
+        {
+            (Kind::Html, run(first, SP) + length)
         } else if definition(s)?.is_some() {
             return Ok(true);
         } else if let Some(length) = table(s)? {
@@ -298,6 +548,7 @@ fn is(unit: Option<&u16>, byte: u8) -> bool {
 }
 
 /// `^(?:[ \t]*(?:\n|$))+`.
+#[cfg(not(feature = "wasm"))]
 fn space(s: &[u16]) -> usize {
     let mut pos = 0;
     loop {
@@ -363,11 +614,13 @@ fn marker(line: &[u16], max: usize) -> Option<(usize, u16, usize)> {
 }
 
 /// A marker followed by a space or tab, or ending the line (`(?:[ \t]|$)`).
+#[cfg(not(feature = "wasm"))]
 fn bullet(line: &[u16], max: usize) -> Option<(usize, u16, usize)> {
     marker(line, max).filter(|&(end, ..)| line.get(end).is_none_or(|&u| u == SP || u == TAB))
 }
 
 /// A root paragraph's list interruption: ` {0,3}(?:[*+-]|1[.)])[ \t]+[^ \t\n]`.
+#[cfg(not(feature = "wasm"))]
 fn list_interrupts(line: &[u16]) -> bool {
     marker(line, 3).is_some_and(|(end, _, digits)| {
         let spaces = line[end..]
@@ -381,6 +634,7 @@ fn list_interrupts(line: &[u16]) -> bool {
 }
 
 /// ` {0,3}(?:=+|-+) *` to the line's end.
+#[cfg(not(feature = "wasm"))]
 fn underline(line: &[u16]) -> bool {
     let spaces = run(line, SP);
     let Some(&c) = line.get(spaces) else {
@@ -393,6 +647,7 @@ fn underline(line: &[u16]) -> bool {
 /// `fences`: the opening line, the content and the closing line (or the rest of the
 /// text). A closing fence micromark does not take (the other character after the
 /// opening's run) is [`Fallback`].
+#[cfg(not(feature = "wasm"))]
 fn fences(s: &[u16]) -> Result<Option<usize>> {
     let first = line(s, 0);
     let spaces = run(first, SP);
@@ -423,6 +678,7 @@ fn fences(s: &[u16]) -> Result<Option<usize>> {
 }
 
 /// `code`: indented lines (four spaces and more), blank lines between them.
+#[cfg(not(feature = "wasm"))]
 fn indented(s: &[u16]) -> usize {
     let mut end = 0;
     let mut at = 0;
@@ -451,6 +707,7 @@ fn fence_begins(line: &[u16], max: usize) -> bool {
 
 /// `gfmTable`'s delimiter row (` {0,3}((?:\| *)?:?-+:? *(?:\| *:?-+:? *)*(?:\| *)?)`
 /// to the line's end): its cell count, and whether it has a pipe or a colon.
+#[cfg(not(feature = "wasm"))]
 fn delimiter(line: &[u16]) -> Option<(usize, bool)> {
     let is = |at: usize, byte: u8| line.get(at) == Some(&u16::from(byte));
     let spaces = run(line, SP);
@@ -496,6 +753,7 @@ fn delimiter(line: &[u16]) -> Option<(usize, bool)> {
 
 /// Whether a table (`gfmTable`, without the tokenizer's checks) starts at the line at
 /// `at`: a line with a non-space, then a delimiter row.
+#[cfg(not(feature = "wasm"))]
 fn table_at(s: &[u16], at: usize) -> bool {
     let header = line(s, at);
     let next = at + header.len() + 1;
@@ -504,6 +762,7 @@ fn table_at(s: &[u16], at: usize) -> bool {
 
 /// `marked`'s header cell count (`splitCells`, no escapes): split at pipes, a blank
 /// first and last cell dropped.
+#[cfg(not(feature = "wasm"))]
 fn header_cells(line: &[u16]) -> usize {
     let cells: Vec<&[u16]> = line.split(|&u| u == u16::from(b'|')).collect();
     let blank = |cell: &&[u16]| cell.iter().all(|&u| js_space(u));
@@ -521,6 +780,7 @@ fn header_cells(line: &[u16]) -> usize {
 
 /// `Tokenizer.table`: the header, the delimiter row (with a pipe or a colon, as many
 /// cells), then rows up to a blank line or another block's start.
+#[cfg(not(feature = "wasm"))]
 fn table(s: &[u16]) -> Result<Option<usize>> {
     if !table_at(s, 0) {
         return Ok(None);
@@ -565,6 +825,7 @@ fn table(s: &[u16]) -> Result<Option<usize>> {
 
 /// Where a paragraph from `from` (a line's non-blank rest) ends: the rule's lookaheads
 /// at each following line (`root`: the top level's, else a blockquote's).
+#[cfg(not(feature = "wasm"))]
 fn paragraph(s: &[u16], from: usize, root: bool) -> usize {
     let mut end = newline(s, from);
     while end < s.len() {
@@ -576,6 +837,9 @@ fn paragraph(s: &[u16], from: usize, root: bool) -> usize {
             || quote(l, 3)
             || (run(l, SP) <= 3 && crate::block::fence_open(&l[run(l, SP)..]).is_some())
             || (blank(l) && next + l.len() < s.len())
+            || (run(l, SP) <= 3
+                && is(l.get(run(l, SP)), b'<')
+                && interrupting_html(&s[next + run(l, SP)..]))
             || if root {
                 list_interrupts(l) || table_at(s, next)
             } else {
@@ -604,6 +868,7 @@ pub(crate) fn setext_stop(l: &[u16]) -> bool {
 }
 
 /// `lheading`: lines up to a setext underline.
+#[cfg(not(feature = "wasm"))]
 fn lheading(s: &[u16]) -> Option<usize> {
     // ` {0,3}(?:[*+-]|\d{1,9}[.)]) `
     let bull = |l: &[u16]| marker(l, 3).is_some_and(|(end, ..)| is(l.get(end), b' '));
@@ -647,6 +912,7 @@ fn lheading(s: &[u16]) -> Option<usize> {
 }
 
 /// The blockquote rule's match: `>` lines, a paragraph's lazy lines after them.
+#[cfg(not(feature = "wasm"))]
 fn quote_capture(s: &[u16]) -> usize {
     let mut pos = 0;
     while pos < s.len() {
@@ -666,6 +932,7 @@ fn quote_capture(s: &[u16]) -> usize {
     pos
 }
 
+#[cfg(not(feature = "wasm"))]
 fn join(lines: &[&[u16]]) -> Vec<u16> {
     let mut text = Vec::new();
     for (index, l) in lines.iter().enumerate() {
@@ -678,6 +945,7 @@ fn join(lines: &[&[u16]]) -> Vec<u16> {
 }
 
 /// A line without its quote marker (` {0,3}>[ \t]?`).
+#[cfg(not(feature = "wasm"))]
 fn unquote(l: &[u16]) -> &[u16] {
     let spaces = run(l, SP);
     if spaces > 3 || !is(l.get(spaces), b'>') {
@@ -688,6 +956,7 @@ fn unquote(l: &[u16]) -> &[u16] {
 }
 
 /// `Tokenizer.blockquote`: its `raw`'s length.
+#[cfg(not(feature = "wasm"))]
 fn blockquote(s: &[u16]) -> Result<Option<usize>> {
     let mut capture = quote_capture(s);
     if capture == 0 {
@@ -783,6 +1052,7 @@ fn blockquote(s: &[u16]) -> Result<Option<usize>> {
 /// past its quote and list markers, with `[` and holds `]:`, outside fenced code. A fence
 /// is taken as open only while its lines keep at least its markers' width (anything less
 /// may have ended it: a definition there is assumed).
+#[cfg(not(feature = "wasm"))]
 fn may_define(raw: &[u16]) -> bool {
     let mut fence: Option<(u16, usize, usize)> = None;
     for line in raw.split(|&u| u == NL) {
@@ -826,6 +1096,7 @@ fn may_define(raw: &[u16]) -> bool {
 }
 
 /// `Tokenizer.list`: its `raw`'s length.
+#[cfg(not(feature = "wasm"))]
 fn list(s: &[u16]) -> Result<Option<usize>> {
     let Some((_, kind, digits)) = bullet(line(s, 0), 3) else {
         return Ok(None);
@@ -931,4 +1202,11 @@ mod tests {
         assert_eq!(cuts("-\n  a\nb"), Vec::<usize>::new());
         assert_eq!(cuts("*\n  # a"), Vec::<usize>::new());
     }
+}
+
+/// A `div` tag or a comment: an HTML block that ends a paragraph (any other may too: the
+/// exact path, by `precheck`).
+#[cfg(not(feature = "wasm"))]
+fn interrupting_html(s: &[u16]) -> bool {
+    matches!(html_block(s), Ok(Some(_)))
 }

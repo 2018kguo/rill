@@ -1,6 +1,7 @@
 // rill's JavaScript core: wraps a rill build's WebAssembly (the prebuilt one, or a build
 // with your own Rust plugins, both made by `rill::wasm_exports!`) and decodes what it
 // returns into HAST. Nothing here loads WebAssembly (see `defineEngine`).
+import { legacyFootnotes, legacyMerge, legacyPre, legacyTables } from "./compat.ts";
 import { decodeHast, HastReader, type HastNode } from "./decode.ts";
 import { Lru, noteKept } from "./prefix.ts";
 import { encodeLoneSurrogates, restoreLoneSurrogates } from "./surrogates.ts";
@@ -46,7 +47,11 @@ export function syntaxBits(syntax: Syntax): number {
     (syntax.slug ? 32 : 0) |
     (syntax.slug?.afterKatex ? 64 : 0) |
     (syntax.externalLinks ? 128 : 0) |
-    (syntax.defaultSchema === true ? 256 : 0)
+    (syntax.defaultSchema === true ? 256 : 0) |
+    (legacyTables() ? 512 : 0) |
+    (legacyPre() ? 1024 : 0) |
+    (legacyMerge() ? 2048 : 0) |
+    (legacyFootnotes() ? 4096 : 0)
   );
 }
 

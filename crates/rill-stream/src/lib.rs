@@ -44,6 +44,7 @@ pub fn render(source: &str, out: &mut String) -> Result {
 
 /// Where Streamdown's block split cuts `source` (byte offsets), for tests.
 #[doc(hidden)]
+#[cfg(not(feature = "wasm"))]
 pub fn block_cuts(source: &str) -> Vec<usize> {
     let units: Vec<u16> = source.encode_utf16().collect();
     let cuts = if marked::footnotes(&units) {
@@ -427,7 +428,24 @@ pub mod wasm {
     }
 
     #[wasm_bindgen]
+    extern "C" {
+        /// A JavaScript object with `split(text: Uint16Array): Uint32Array`: the page's
+        /// `marked` cutting `text` into Streamdown's blocks (see [`crate::tokens::Splitter`]).
+        pub type Splitter;
+        #[wasm_bindgen(method)]
+        fn split(this: &Splitter, text: &[u16]) -> Vec<u32>;
+    }
+
+    #[wasm_bindgen]
     impl Stream {
+        /// Streamdown's block split (before the first update): without it a text takes
+        /// the exact path.
+        #[wasm_bindgen(js_name = setSplitter)]
+        pub fn set_splitter(&mut self, splitter: Splitter) {
+            let splitter = std::rc::Rc::new(splitter);
+            self.session
+                .set_splitter(std::rc::Rc::new(move |text: &[u16]| splitter.split(text)));
+        }
         #[wasm_bindgen(constructor)]
         pub fn new() -> Self {
             Self {
@@ -456,6 +474,18 @@ pub mod wasm {
                 overrides,
                 ..self.session.options()
             };
+            self.session.set_options(options);
+        }
+        /// What the page's dependencies do in their older versions (`compat::*`: hast-util-raw
+        /// before 9.2 for tables and for code blocks, tailwind-merge before 3.7.1), before
+        /// the first update.
+        #[wasm_bindgen(js_name = setLegacy)]
+        pub fn set_legacy(&mut self, tables: bool, pre: bool, merge: bool) {
+            use crate::tokens::compat;
+            let mut options = self.session.options();
+            options.compat = if tables { compat::TABLES } else { 0 }
+                | if pre { compat::PRE } else { 0 }
+                | if merge { compat::MERGE } else { 0 };
             self.session.set_options(options);
         }
         /// A page's own pipeline (`setup::*` bits), before the first update.
@@ -498,6 +528,14 @@ pub mod wasm {
         pub fn update_input(&mut self, length: usize, reset: bool) -> u32 {
             let outcome = self.session.update_units(&self.input[..length], reset);
             self.fill(outcome)
+        }
+        /// See [`crate::Session::repaired`].
+        pub fn repaired(&self) -> bool {
+            self.session.repaired()
+        }
+        /// See [`crate::Session::whole`].
+        pub fn whole(&self) -> bool {
+            self.session.whole()
         }
         /// Where the header is in [`memory`], as a `u32` index (it stays put).
         #[wasm_bindgen(js_name = headerAt)]

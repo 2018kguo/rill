@@ -49,7 +49,11 @@ export function mount(component: unknown) {
       await act(async () => {
         root.render(createElement(component as never, props, children));
       });
-      return `${host.innerHTML}\n${textNodes(host)}`;
+      // (Normalized: the stream path leaves a run of adjacent text nodes, which stands for
+      // the one node a parse makes; the HTML is what must match.)
+      const whole = host.cloneNode(true) as HTMLElement;
+      whole.normalize();
+      return `${host.innerHTML}\n${textNodes(whole)}`;
     },
     async unmount() {
       await act(async () => root.unmount());

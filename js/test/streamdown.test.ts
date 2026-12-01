@@ -18,6 +18,9 @@ import {
 import { unified, type PluggableList } from "unified";
 
 import { ABI, createRill, initRill, type Rill } from "../src/index.ts";
+// (Loading the drop-in detects which older behaviors of the installed dependencies rill follows;
+// every test file is its own process under Node.)
+import "../src/streamdown.ts";
 import { rillPlugins, type RenderKind } from "../src/plugins.ts";
 
 const rill = await initRill(

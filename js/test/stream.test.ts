@@ -8,7 +8,13 @@ import { test } from "node:test";
 
 import { mount } from "./dom.ts";
 
-const { Streamdown } = await import("streamdown");
+const { Streamdown, defaultRehypePlugins, defaultRemarkPlugins } = await import("streamdown");
+// What the page's Streamdown does with a table's whitespace (the sessions follow it).
+const { legacyMerge, legacyPre, legacyTables } = await import("../src/compat.ts");
+const { detectLegacy } = await import("../src/compat-detect.ts");
+const { twMerge } = await import("tailwind-merge");
+const { blockSplitter } = await import("../src/stream.ts");
+detectLegacy(defaultRehypePlugins.raw, twMerge, Object.values(defaultRemarkPlugins));
 const { createStreamRenderer } = await import("../src/stream-dom.ts");
 const { Stream, streamMemory, streamTags } = createRequire(import.meta.url)("../stream-wasm/rill_stream.js");
 
@@ -27,6 +33,8 @@ function ours(text: string): string | undefined {
   scratch.innerHTML = `${ROOT}</div>`;
   const session = new Stream();
   session.setOptions(false, false);
+  session.setLegacy(legacyTables(), legacyPre(), legacyMerge());
+  session.setSplitter(blockSplitter);
   const renderer = createStreamRenderer(scratch.firstChild as Element, session, module);
   const shown = renderer.update(text);
   renderer.dispose();

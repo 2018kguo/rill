@@ -76,8 +76,9 @@ try {
   );
   const status = await page.evaluate(() => globalThis.rillStatus());
   if (status.rill === 0) fail(`rill-highlight returned no results: ${JSON.stringify(status)}`);
-  // Every streamed block rendered on rill's fast path, none through Streamdown's Block.
-  if (status.blocks.streamdown !== before.streamdown || status.blocks.rill <= before.rill) {
+  // The streamed answer rendered on rill's streaming path (which renders no `Block` at
+  // all), none of it through Streamdown's Block.
+  if (status.blocks.streamdown !== before.streamdown) {
     fail(`streamed blocks fell back to Streamdown: ${JSON.stringify({ before, after: status.blocks })}`);
   }
   if (status.shiki > 0) fail(`Shiki highlighted instead of rill-highlight: ${JSON.stringify(status)}`);

@@ -9,7 +9,13 @@ import { test } from "node:test";
 
 import { mount } from "./dom.ts";
 
-const { Streamdown } = await import("streamdown");
+const { Streamdown, defaultRehypePlugins, defaultRemarkPlugins } = await import("streamdown");
+// What the page's Streamdown does with a table's whitespace (the sessions follow it).
+const { legacyMerge, legacyPre, legacyTables } = await import("../src/compat.ts");
+const { detectLegacy } = await import("../src/compat-detect.ts");
+const { twMerge } = await import("tailwind-merge");
+const { blockSplitter } = await import("../src/stream.ts");
+detectLegacy(defaultRehypePlugins.raw, twMerge, Object.values(defaultRemarkPlugins));
 const { createStreamRenderer } = await import("../src/stream-dom.ts");
 const { Stream, streamMemory, streamTags } = createRequire(import.meta.url)("../stream-wasm/rill_stream.js");
 
@@ -24,7 +30,8 @@ function textNodes(node: Node): string {
 }
 
 const LONG = `${"word ".repeat(60)}`;
-const ALPHABETS: [name: string, pieces: string[], depth: number, controls?: boolean][] = [
+// `floor`: the least share of updates the stream shows (the rest take the exact path).
+const ALPHABETS: [name: string, pieces: string[], depth: number, controls?: boolean, floor?: number][] = [
   ["inline", [..."*_`a \n"], 6],
   ["blocks", ["# ", "---", "a", " ", "\n", "\n\n", "**", "  \n"], 5],
   ["paragraphs", [LONG, "\n\n", "*", "`", "\n", "# x"], 5],
@@ -34,6 +41,7 @@ const ALPHABETS: [name: string, pieces: string[], depth: number, controls?: bool
   ["controls", ["```js\n", "a", "\n", "```", "| a |\n|--|\n", "| b |", "\n\n"], 5, true],
   ["footnotes", ["[^a]", "[^a]: ", "[c]", "[c]: /u", "x", "\n", "\n\n", "    ", "- "], 5],
   ["raw breaks", ["<", "br", "BR", ">", " /", "a", "|", "\n", "|-|\n"], 5],
+  ["html blocks", ["<div>\n", "<div class=\"x\">\n", "</div>\n", "<!-- c -->\n", "a\n", "\n", "## h\n", "[^1]\n", "[^1]: n\n", "> ", "- "], 5, false, 0.05],
 ];
 
 /** Each tag's attributes in name order: an element updated in place (as React updates
@@ -44,11 +52,13 @@ const sortAttributes = (html: string) =>
     `<${tag}${(attributes.match(/\s[\w:-]+(?:="[^"]*")?/g) ?? []).sort().join("")}${end}>`
   );
 
-for (const [name, pieces, depth, controls = false] of ALPHABETS) {
+for (const [name, pieces, depth, controls = false, floor = 0.5] of ALPHABETS) {
 /** A session rendering for Streamdown's `controls` and `isAnimating`. */
 const streamWith = (controls: boolean, animating: boolean) => {
   const stream = new Stream();
   stream.setOptions(controls, animating);
+  stream.setLegacy(legacyTables(), legacyPre(), legacyMerge());
+  stream.setSplitter(blockSplitter);
   return stream;
 };
 
@@ -96,6 +106,6 @@ const streamWith = (controls: boolean, animating: boolean) => {
     renderer.dispose();
     await theirs.unmount();
     console.log(`${name}: ${shown}/${updates} updates shown by rill-stream`);
-    assert.ok(shown > updates / 2);
+    assert.ok(shown > updates * floor);
   });
 }

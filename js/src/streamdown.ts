@@ -13,6 +13,10 @@
 // must see, an animation plugin, plugins or props it does not know, components of the
 // page's own inside an incomplete block, the WebAssembly not loaded yet) renders with
 // Streamdown's own `Block`, the same way.
+import { twMerge } from "tailwind-merge";
+
+import { legacyFootnotes, legacyMerge, legacyPre, legacyTables } from "./compat.ts";
+import { detectLegacy } from "./compat-detect.ts";
 import {
   cloneElement,
   createContext,
@@ -71,12 +75,8 @@ import { load, loadFailed, pluginsFor } from "./react.ts";
 import { reportFallback, type FallbackReason } from "./fallback.ts";
 import { knownLists } from "./known.ts";
 import { useStreamRoot } from "./stream-root.ts";
-import * as islands from "./stream-islands.ts";
-import { setIslands, setMerge } from "./stream.ts";
+import { setMerge } from "./stream.ts";
 
-// The streaming root's islands (a page's own components and code blocks): their
-// dependencies are this module's already, so they come with it.
-setIslands(islands);
 setMerge(createCn(undefined) as (...classes: unknown[]) => string);
 import {
   animatedKey,
@@ -169,6 +169,16 @@ export { useRill } from "./react.ts";
 // The streaming renderer for Streamdown's default setup: loaded on first use, or from
 // its bytes where the page serves the WebAssembly itself.
 export { initStream, loadStream } from "./stream.ts";
+
+/** Which behaviors of the installed Streamdown dependencies rill follows (older versions
+ * than the ones rill renders by default): for a harness that runs rill's native build
+ * beside the page's JavaScript pipeline. */
+export const legacyBehaviors = () => ({
+  tables: legacyTables(),
+  pre: legacyPre(),
+  merge: legacyMerge(),
+  footnotes: legacyFootnotes(),
+});
 export {
   setFallbackListener,
   type FallbackListener,
@@ -415,7 +425,11 @@ export const Streamdown = memo(function Streamdown(givenProps: StreamdownProps<A
   // (`dir`, animation, a page's own splitter or Block) keep Streamdown's blocks.
   const streamed = useRef(false);
   if (props.isAnimating) streamed.current = true;
+  // (Not while rendering on the server or hydrating: the server may have rendered with
+  // Streamdown's Blocks, and a whole text's root whitespace is not theirs.)
+  const serverFormat = useServerFormat();
   const whole =
+    !serverFormat &&
     !streamed.current &&
     props.mode !== "static" &&
     props.dir === undefined &&
@@ -616,6 +630,8 @@ function healingBlock(component: ComponentType<BlockProps>): ComponentType<Block
 // Which blocks rill renders
 // ---------------------------------------------------------------------------------
 
+// How the page's `rehype-raw` treats tables and code blocks (see compat.ts), before anything renders.
+detectLegacy(defaultRehypePlugins.raw, twMerge, Object.values(defaultRemarkPlugins));
 const REMARK_DEFAULTS = Object.values(defaultRemarkPlugins);
 const REHYPE_DEFAULTS = Object.values(defaultRehypePlugins);
 /** Block props that reach Streamdown's Markdown and change its output. */
@@ -1546,12 +1562,18 @@ const childList = (element: ReactElement): ReactNode[] => {
   return children === undefined ? [] : Array.isArray(children) ? children : [children];
 };
 
-/** The parts of a block rendered as exactly one table. */
+/** The parts of a block rendered as exactly one table: with hast-util-raw before 9.2, the
+ * newlines it moved out of the table, then the table; from 9.2 the table alone. */
 function tableParts(nodes: ReactNode[] | null, env: Env): TableParts | null {
-  if (!nodes || nodes.length !== 2) return null;
-  const lead = nodes[0];
-  if (typeof lead !== "string" || !/^\n+$/.test(lead)) return null;
-  const table = nodes[1] as ReactElement;
+  const legacy = legacyTables();
+  if (!nodes || nodes.length !== (legacy ? 2 : 1)) return null;
+  let lead = "";
+  if (legacy) {
+    const first = nodes[0];
+    if (typeof first !== "string" || !/^\n+$/.test(first)) return null;
+    lead = first;
+  }
+  const table = nodes[legacy ? 1 : 0] as ReactElement;
   if (!table || table.type !== env.components.table) return null;
   const [head, body, ...rest] = childList(table) as ReactElement[];
   if (rest.length > 0 || head?.type !== "thead" || (body && body.type !== "tbody")) return null;
@@ -1608,11 +1630,13 @@ function renderGrowingTable(
   const parts = tableParts(render(previous.header + tail), env);
   const rendered = parts?.rows.length ?? 0;
   if (!parts || rendered === 0 || rendered !== nonBlankLines(tail)) return null;
-  // mdast-util-to-hast's newlines around and between the c cells of each row: the
-  // header's c + 5, the first body row's c + 4, each later row's c + 2, all moved before
-  // the table. So the lead of `rendered` rows gives c, and each cached row adds c + 2.
+  // With hast-util-raw before 9.2: mdast-util-to-hast's newlines around and between the c
+  // cells of each row: the header's c + 5, the first body row's c + 4, each later row's
+  // c + 2, all moved before the table. So the lead of `rendered` rows gives c, and each
+  // cached row adds c + 2.
+  const legacy = legacyTables();
   const columns = (parts.lead.length - 2 * rendered - 7) / (rendered + 1);
-  if (!Number.isInteger(columns) || columns < 1) return null;
+  if (legacy && (!Number.isInteger(columns) || columns < 1)) return null;
   const offset = previous.rows.length;
   const rows = previous.rows.concat(
     parts.rows.map((row, index) =>
@@ -1639,7 +1663,7 @@ function renderGrowingTable(
     rows: rows.slice(0, done),
     body,
   };
-  return ["\n".repeat(parts.lead.length + offset * (columns + 2)), table];
+  return legacy ? ["\n".repeat(parts.lead.length + offset * (columns + 2)), table] : [table];
 }
 
 /**

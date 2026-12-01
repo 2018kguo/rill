@@ -7,9 +7,15 @@ fn main() {
         let start = std::time::Instant::now();
         let mut nodes = 0usize;
         for _ in 0..rounds {
-            nodes += rill::markup::markup(&text, &options, &rill::markup::MarkupOptions::default()).map_or(0, |m| m.ops.len());
+            nodes += rill::markup::markup(&text, &options, &rill::markup::MarkupOptions::default())
+                .map_or(0, |m| m.ops.len());
         }
         let secs = start.elapsed().as_secs_f64();
-        println!("{:24} {:7.1} MiB/s  {} nodes", path.rsplit('/').next().unwrap(), (text.len() * rounds) as f64 / secs / 1048576.0, nodes / rounds);
+        println!(
+            "{:24} {:7.1} MiB/s  {} nodes",
+            path.rsplit('/').next().unwrap(),
+            (text.len() * rounds) as f64 / secs / 1048576.0,
+            nodes / rounds
+        );
     }
 }

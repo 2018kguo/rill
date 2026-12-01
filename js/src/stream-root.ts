@@ -3,41 +3,32 @@
 // drop-in (`./streamdown`) and the light entry (`./stream`), which imports nothing of
 // Streamdown's until a message needs it.
 import {
-  Fragment,
   createElement,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
-  type MouseEvent,
   type ReactElement,
 } from "react";
 import type { PluginConfig } from "streamdown";
+import type { Replay } from "./stream-view.ts";
 
 import type { Args } from "./core.ts";
 import type { Engine } from "./engine.ts";
 
 import {
-  createStreamRenderer,
-  isIslandNode,
-  type Island,
-  type StreamRenderer,
-} from "./stream-dom.ts";
-import {
   OVERRIDES,
   loadIslands,
+  loadView,
   loadedIslands,
+  loadedView,
   loadMerge,
   loadStream,
   loadedMerge,
   loadedStream,
   streamVersion,
   subscribeStream,
-  type LoadedStream,
-  type StreamOptions,
-  type StreamSession,
 } from "./stream.ts";
 
 /** Streamdown's root element's classes. */
@@ -88,7 +79,7 @@ function overridesOf(components: unknown): number {
 
 type Props = Record<string, unknown>;
 
-export function streamEligible(props: Props): boolean {
+function streamEligible(props: Props): boolean {
   if (
     typeof props.children !== "string" ||
     props.mode === "static" ||
@@ -131,19 +122,10 @@ export function streamEligible(props: Props): boolean {
   return true;
 }
 
-const EMPTY = {};
 const noSubscribe = () => () => {};
-const builds = new WeakMap<object, number>();
-let buildCount = 0;
-const buildId = (stream: object): number => {
-  if (!builds.has(stream)) builds.set(stream, (buildCount += 1));
-  return builds.get(stream)!;
-};
 /** The `overrides` bit for code blocks as islands (rill-stream's `overrides::CODE`). */
 const CODE_ISLANDS = 8;
 
-/** A click on the streaming root's button `button`, the root child `at` of `parent`. */
-type Replay = { parent: Node; at: number; button: number };
 
 /**
  * The streaming root for `props` while it can show them, else `null` (the caller renders
@@ -151,7 +133,12 @@ type Replay = { parent: Node; at: number; button: number };
  * clicked, it stays with the caller; the click goes to the same button there.
  */
 export function useStreamRoot(props: Props, waitForStream = false): ReactElement | null {
-  const eligible = streamEligible(props);
+  // A message that streamed here and then turns static (it finished) keeps its DOM:
+  // static mode renders the text whole and unrepaired, which is what the settled stream
+  // shows whenever the repair changed nothing (else it hands off).
+  const streamed = useRef(false);
+  const settled = props.mode === "static" && streamed.current;
+  const eligible = streamEligible(settled ? { ...props, mode: undefined } : props);
   // (A version, so the merge loading re-renders too; 0 on the server and while
   // hydrating, so the first client render matches the server's.)
   const version = useSyncExternalStore(subscribeStream, streamVersion, () => 0);
@@ -176,6 +163,7 @@ export function useStreamRoot(props: Props, waitForStream = false): ReactElement
     else void loadStream();
     if (custom) void loadMerge();
     if (overrides > 0) void loadIslands();
+    void loadView();
   }, [eligible, custom, overrides, engine]);
   const [handedOff, setHandedOff] = useState(false);
   const replay = useRef<Replay | null>(null);
@@ -195,17 +183,19 @@ export function useStreamRoot(props: Props, waitForStream = false): ReactElement
       ? null
       : merge(ROOT_CLASS, props.className);
   const islands = client ? loadedIslands() : null;
-  if (stream === null || className === null || (overrides > 0 && islands === null)) {
+  const view = client ? loadedView() : null;
+  if (stream === null || view === null || className === null || (overrides > 0 && islands === null)) {
     // (The light entry shows the root empty until the module is in, rather than load
     // all of Streamdown for the first frames.)
     return waitForStream ? createElement("div", { className: className ?? ROOT_CLASS }) : null;
   }
+  streamed.current = true;
   const maxHeight = props.codeBlockMaxHeight as number | undefined;
   const attributes: Props = {};
   for (const [name, value] of Object.entries(props)) {
     if (name.startsWith("data-") || name.startsWith("aria-")) attributes[name] = value;
   }
-  return createElement(StreamRoot, {
+  return createElement(view.StreamRoot, {
     stream,
     text: props.children as string,
     options: {
@@ -225,7 +215,7 @@ export function useStreamRoot(props: Props, waitForStream = false): ReactElement
       controls: props.controls ?? true,
       isAnimating: Boolean(props.isAnimating),
       lineNumbers: props.lineNumbers ?? true,
-      mode: "streaming",
+      mode: settled ? "static" : "streaming",
       mermaid: props.mermaid,
       linkSafety: props.linkSafety ?? { enabled: true },
       portal: undefined,
@@ -233,6 +223,7 @@ export function useStreamRoot(props: Props, waitForStream = false): ReactElement
     },
     className,
     attributes,
+    settled,
     onHandOff: (click: Replay | null) => {
       replay.current = click;
       setHandedOff(true);
@@ -240,140 +231,3 @@ export function useStreamRoot(props: Props, waitForStream = false): ReactElement
   });
 }
 
-type StreamRootProps = {
-  /** The streaming build (rill's, or the page's engine's). */
-  stream: LoadedStream;
-  text: string;
-  options: StreamOptions;
-  /** The page's own components and plugins, and Streamdown's context (islands). */
-  components: Record<string, unknown> | undefined;
-  plugins: PluginConfig | undefined;
-  context: Record<string, unknown>;
-  className: string;
-  attributes: Props;
-  /** The text needs the exact path, or a button was clicked. */
-  onHandOff(click: Replay | null): void;
-};
-
-/** Streamdown's root element, its children kept by rill-stream: each update renders only
- * the open tail and edits the DOM in place. */
-function StreamRoot({
-  stream,
-  text,
-  options,
-  components,
-  plugins,
-  context,
-  className,
-  attributes,
-  onHandOff,
-}: StreamRootProps) {
-  // (By value: a page's inline objects keep the islands as they were.)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: by value
-  // (Its JSON: a page's inline objects, as `mermaid` options made each render, keep it.)
-  const contextKey = JSON.stringify(context);
-  const env = useMemo(
-    () => ({ components: components ?? EMPTY, plugins, context }),
-    [components, plugins, contextKey]
-  );
-  const root = useRef<HTMLDivElement>(null);
-  const state = useRef<{
-    renderer: StreamRenderer;
-    session: StreamSession;
-    key: string;
-    animating: boolean;
-    text: string;
-  } | null>(null);
-  const [islands, setIslands] = useState<Island[]>([]);
-  const caret = useRef<Element | null>(null);
-  // (`isAnimating` only changes the open tail and the controls' `disabled`.)
-  // (A new build, as a new engine's, starts over too.)
-  const key = JSON.stringify({ ...options, animating: undefined, build: buildId(stream) });
-  useLayoutEffect(() => {
-    const module = stream;
-    let current = state.current;
-    const shown = () => {
-      // Streamdown's caret flag, when Rust gave it to an island: on the root's last
-      // element, which the island's component rendered.
-      const flag =
-        options.overrides > 0 && loadedIslands()!.islandCaret(current!.renderer.islands());
-      const last = flag ? root.current!.lastElementChild : null;
-      if (caret.current !== last) {
-        caret.current?.removeAttribute("data-sd-caret-hidden");
-        last?.setAttribute("data-sd-caret-hidden", "");
-        caret.current = last;
-      }
-      const next = current!.renderer.islands();
-      if (options.overrides > 0 && loadedIslands()!.ownRenderer(next, plugins)) return onHandOff(null);
-      if (next !== islands) setIslands(next);
-    };
-    if (current?.key === key && current.animating && !options.animating) {
-      // The message finished: the same session, its tail rendered again.
-      current.session.setOptions(options.controls, false);
-      current.animating = false;
-      root
-        .current!.querySelectorAll("button[disabled]")
-        .forEach((button) => button.removeAttribute("disabled"));
-      current.text = text;
-      if (!current.renderer.update(text)) onHandOff(null);
-      else shown();
-      return;
-    }
-    // Other options: the text renders again from the start.
-    if (current?.key !== key || current.animating !== options.animating) {
-      current?.renderer.dispose();
-      root.current!.textContent = "";
-      const session = module.newSession(options);
-      const renderer = createStreamRenderer(root.current!, session, module, {
-        islands: options.overrides > 0,
-      });
-      current = state.current = {
-        renderer,
-        session,
-        key,
-        animating: options.animating,
-        text: "\0",
-      };
-    }
-    // (A render for the islands alone leaves the text as it is.)
-    if (current.text === text) return shown();
-    current.text = text;
-    if (!current.renderer.update(text)) onHandOff(null);
-    else shown();
-  });
-  useEffect(
-    () => () => {
-      state.current?.renderer.dispose();
-      state.current = null;
-    },
-    [],
-  );
-  const div = createElement("div", {
-    ...attributes,
-    ref: root,
-    className,
-    onClick: (event: MouseEvent<HTMLDivElement>) => {
-      const element = root.current!;
-      const button = (event.target as Element | null)?.closest?.("button");
-      if (!button || !element.contains(button)) return;
-      // (An island's own button is its component's.)
-      for (
-        let node: Node | null = button;
-        node !== null && node !== element;
-        node = node.parentNode
-      ) {
-        if (isIslandNode(node)) return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      const parent = element.parentNode!;
-      onHandOff({
-        parent,
-        at: Array.prototype.indexOf.call(parent.childNodes, element),
-        button: Array.prototype.indexOf.call(element.querySelectorAll("button"), button),
-      });
-    },
-  });
-  if (islands.length === 0) return div;
-  return createElement(Fragment, null, div, createElement(loadedIslands()!.IslandPortals, { islands, env }));
-}

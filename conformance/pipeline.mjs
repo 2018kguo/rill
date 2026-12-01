@@ -21,9 +21,21 @@ import remarkMath from "remark-math";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { defaultRehypePlugins, defaultRemarkPlugins } from "streamdown";
+import { twMerge } from "tailwind-merge";
 import { unified } from "unified";
 
+import { legacyFootnotes, legacyMerge, legacyPre, legacyTables } from "../js/src/compat.ts";
+import { detectLegacy } from "../js/src/compat-detect.ts";
 import { rehypeMathFragments } from "../js/src/math.ts";
+
+// What the installed dependencies do that differs between their versions: rill follows it.
+detectLegacy(defaultRehypePlugins.raw, twMerge, Object.values(defaultRemarkPlugins));
+const LEGACY = [
+  ...(legacyTables() ? ["--legacy-tables"] : []),
+  ...(legacyPre() ? ["--legacy-pre"] : []),
+  ...(legacyMerge() ? ["--legacy-merge"] : []),
+  ...(legacyFootnotes() ? ["--legacy-footnotes"] : []),
+];
 
 
 /**
@@ -125,14 +137,17 @@ export function pipeline(name = "default") {
   const classic = plugins === CLASSIC;
   const katex = classic ? CLASSIC.rehypePlugins[2] : plugins.math?.rehypePlugin;
   /** What rill reports for this configuration's syntax (`stdio` flags). */
-  const flags = classic
-    ? ["--classic"]
-    : [
-        ...(plugins.math ? ["--math"] : []),
-        ...(plugins.math === math1 ? ["--single-dollar"] : []),
-        ...(plugins.cjk ? ["--cjk"] : []),
-        ...(plugins.extra ?? []).flatMap((added) => added.flags),
-      ];
+  const flags = [
+    ...(classic
+      ? ["--classic"]
+      : [
+          ...(plugins.math ? ["--math"] : []),
+          ...(plugins.math === math1 ? ["--single-dollar"] : []),
+          ...(plugins.cjk ? ["--cjk"] : []),
+          ...(plugins.extra ?? []).flatMap((added) => added.flags),
+        ]),
+    ...LEGACY,
+  ];
   /** What JavaScript still runs on rill's tree for each `kind`. */
   const tails = {
     complete: null,

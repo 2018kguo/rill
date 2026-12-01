@@ -3,13 +3,15 @@
 //! and `--cjk` turn on Streamdown's `plugins.math` and `plugins.cjk` (`--single-dollar`:
 //! remark-math's default `singleDollarTextMath`); `--breaks`, `--slug` and `--external`
 //! remark-breaks, rehype-slug and rehype-external-links with `target: "_blank"`; `--classic` is
-//! Streamdown 1.x's default plugins (conformance/pipeline.mjs `CLASSIC`).
+//! Streamdown 1.x's default plugins (conformance/pipeline.mjs `CLASSIC`). `--legacy-tables`,
+//! `--legacy-pre`, `--legacy-merge` and `--legacy-footnotes` are what the installed older
+//! dependencies do (js/src/compat.ts), which the harness detects.
 
 use std::io::{self, BufRead, Read, Write};
 
 fn main() -> io::Result<()> {
     let flags: Vec<String> = std::env::args().skip(1).collect();
-    let options = if flags.iter().any(|flag| flag == "--classic") {
+    let mut options = if flags.iter().any(|flag| flag == "--classic") {
         // conformance/pipeline.mjs `CLASSIC`: Streamdown 1.x's default plugins.
         rill::Options {
             math: true,
@@ -40,6 +42,11 @@ fn main() -> io::Result<()> {
             ..rill::Options::default()
         }
     };
+    let legacy = |name: &str| flags.iter().any(|flag| flag == name);
+    options.legacy_tables = legacy("--legacy-tables");
+    options.legacy_pre = legacy("--legacy-pre");
+    options.legacy_merge = legacy("--legacy-merge");
+    options.legacy_footnotes = legacy("--legacy-footnotes");
     let mut input = io::stdin().lock();
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut header = String::new();

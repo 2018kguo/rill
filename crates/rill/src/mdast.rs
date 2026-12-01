@@ -649,11 +649,19 @@ enum Settle {
 #[derive(Clone, Copy)]
 enum Prefix {
     Quote,
-    Item { width: usize, line: usize, column: usize },
+    Item {
+        width: usize,
+        line: usize,
+        column: usize,
+    },
 }
 
 /// A footnote definition's prefix. ponytail: four columns, exact at the top level.
-const FOOTNOTE: Prefix = Prefix::Item { width: 4, line: usize::MAX, column: 4 };
+const FOOTNOTE: Prefix = Prefix::Item {
+    width: 4,
+    line: usize::MAX,
+    column: 4,
+};
 
 /// The prefix of the item starting at `start` inside the containers `outer`: its content
 /// column on its marker's line, less where `outer`'s prefixes end there (a quote's
@@ -670,7 +678,11 @@ fn item_prefix(source: &str, outer: &[Prefix], start: usize) -> Prefix {
     for prefix in outer {
         match *prefix {
             Prefix::Quote => {
-                let indent = bytes[at..].iter().take(3).take_while(|b| **b == b' ').count();
+                let indent = bytes[at..]
+                    .iter()
+                    .take(3)
+                    .take_while(|b| **b == b' ')
+                    .count();
                 if bytes.get(at + indent) == Some(&b'>') {
                     at += indent + 1;
                     if matches!(bytes.get(at), Some(b' ' | b'\t')) {
@@ -678,10 +690,24 @@ fn item_prefix(source: &str, outer: &[Prefix], start: usize) -> Prefix {
                     }
                 }
             }
-            Prefix::Item { width, line: own, column } => at = if own == line { line + column } else { at + width },
+            Prefix::Item {
+                width,
+                line: own,
+                column,
+            } => {
+                at = if own == line {
+                    line + column
+                } else {
+                    at + width
+                }
+            }
         }
     }
-    Prefix::Item { width: (line + column).saturating_sub(at), line, column }
+    Prefix::Item {
+        width: (line + column).saturating_sub(at),
+        line,
+        column,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2301,7 +2327,17 @@ fn fence_at_eof(source: &str, prefixes: &[Prefix], start: usize) -> (usize, Stri
     for prefix in prefixes {
         match *prefix {
             Prefix::Quote => own = prefix_end(source, &[Prefix::Quote], own).0,
-            Prefix::Item { width, line, column } => own = if line == fence_line { fence_line + column } else { own + width },
+            Prefix::Item {
+                width,
+                line,
+                column,
+            } => {
+                own = if line == fence_line {
+                    fence_line + column
+                } else {
+                    own + width
+                }
+            }
         }
     }
     let indent = start.saturating_sub(own);
