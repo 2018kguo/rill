@@ -249,6 +249,20 @@ const mergeTokensIntoBlocks = (tokens: Token[], defined: Set<number>): Lexed => 
   return { blocks: mergedBlocks, definitions };
 };
 
+/** A text with every kind of block marked's lexer has a rule for. */
+const WARM =
+  "# Heading\n\nSetext\n===\n\n> quote\n\n- item\n  - nested\n\n1. one\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n" +
+  "```ts\ncode\n```\n\n<div>\nhtml\n</div>\n\n---\n\n[a]: /u\n\ntext *em* `code`\n";
+
+/**
+ * Lexes `WARM` once, so the engine has compiled marked's block rules (large regular
+ * expressions, each compiled when it first runs: about 5 ms of a stream's first update)
+ * before an answer needs them. It leaves no state behind.
+ */
+export const warmBlocks = (): void => {
+  lexBlocks(WARM);
+};
+
 /** `reuseParsedBlocks` for an input that keeps the last one's first `kept` units. */
 const reuseParsedBlocks = (
   previous: ParseCache,

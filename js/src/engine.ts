@@ -7,7 +7,7 @@ import type { PluggableList } from "unified";
 import { argsKey, createRill, type Args, type Glue, type Rill, type RillBuild } from "./core.ts";
 import { Lru } from "./prefix.ts";
 import type { LoadedStream, StreamGlue, StreamSession } from "./stream.ts";
-import { loadStreamParts, streamModule } from "./stream.ts";
+import { loadStreamParts, streamModule, warmSplit } from "./stream.ts";
 
 /** The remark and rehype plugins a build reproduces, as `<Streamdown>` takes them. */
 export type Pipeline = {
@@ -140,7 +140,10 @@ export function defineEngine<A extends Args = [], G extends GlueModule<A> = Glue
       loading ??= (async () => {
         const glue = await definition.glue();
         await glue.default({ module_or_path: definition.wasm() });
-        if (definition.stream) await loadStreamParts();
+        if (definition.stream) {
+          await loadStreamParts();
+          warmSplit(false);
+        }
         ready(glue);
       })();
       // A failed fetch (offline, deploy skew) is retried on the next call, unless an
@@ -158,7 +161,10 @@ export function defineEngine<A extends Args = [], G extends GlueModule<A> = Glue
         const glue = await definition.glue();
         glue.initSync({ module: wasm });
         // (A build with a stream is ready once its view is: no flip from the exact path.)
-        if (definition.stream) await loadStreamParts();
+        if (definition.stream) {
+          await loadStreamParts();
+          warmSplit(true);
+        }
         ready(glue);
       })();
       return loading;

@@ -1,7 +1,7 @@
 // rill-stream: the streaming renderer for messages in Streamdown's default setup. Its
 // own small WebAssembly build renders each update's open tail into DOM edits; React
 // owns only the root element.
-import { blockCuts } from "./blocks.ts";
+import { blockCuts, warmBlocks } from "./blocks.ts";
 import { legacyMerge, legacyPre, legacyTables } from "./compat.ts";
 import { type StreamModule, type StreamSession as Session } from "./stream-dom.ts";
 
@@ -158,6 +158,14 @@ const ready = (glue: StreamGlue) => {
   changed();
 };
 
+/** Warms the block split: now, or when the page is idle (an answer takes longer than that to
+ * come). */
+export const warmSplit = (now: boolean): void => {
+  if (now) warmBlocks();
+  else if (typeof requestIdleCallback === "function") requestIdleCallback(warmBlocks, { timeout: 2000 });
+  else setTimeout(warmBlocks, 0);
+};
+
 /** The streaming build once loaded, else `null`. */
 export const loadedStream = (): LoadedStream | null => loaded;
 
@@ -174,6 +182,7 @@ export function loadStream(): Promise<void> {
         module_or_path: new URL("../wasm/rill_stream_bg.wasm", import.meta.url),
       });
       ready(glue);
+      warmSplit(false);
     })
     .catch(() => {
       loading = undefined;
@@ -186,5 +195,7 @@ export async function initStream(wasm: BufferSource | WebAssembly.Module): Promi
   const glue = (await import("../wasm/rill_stream.js")) as StreamGlue;
   glue.initSync({ module: wasm });
   await loadStreamParts();
+  // (Initialized means ready: an explicit init warms the block split now.)
+  warmSplit(true);
   ready(glue);
 }

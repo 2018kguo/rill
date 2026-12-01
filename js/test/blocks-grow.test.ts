@@ -89,3 +89,14 @@ test("an update that only grows a long line lexes no setext heading again", () =
     Tokenizer.prototype.lheading = original;
   }
 });
+
+test("warming the block split leaves what the splitter remembers as it was", async () => {
+  const { warmBlocks, splitDefinitionBlock } = await import("../src/blocks.ts");
+  // A text with a link definition is one block whose pieces the splitter keeps for the next call.
+  const text = "A paragraph.\n\n[a]: /u\n\nAnother one, [a].\n";
+  assert.deepEqual(Array.from(blockCuts(text)), [3]);
+  const pieces = splitDefinitionBlock(text);
+  assert.ok(pieces && pieces.length > 1);
+  warmBlocks(); // (Its own text holds a definition too.)
+  assert.deepEqual(splitDefinitionBlock(text), pieces);
+});
