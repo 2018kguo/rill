@@ -327,10 +327,48 @@ function openLabel(open: boolean, text: string): boolean {
   return open;
 }
 
+/** Units of a last line that must stay as they were for what it starts to stay (a marker, a
+ * fence, a tag are all decided within a dozen). */
+const SETTLED_LINE = 24;
+/** A link definition's `]:` is completed by its destination, whatever the line holds before. */
+const DEFINITION = /\]:/;
+/** A line of only these is a table's delimiter row, a setext underline or a thematic break:
+ * those depend on the whole line. */
+const STRUCTURE_ONLY = /^[-=_*+|:~ \t]*$/;
+/** A backtick fence's info string cannot hold a backtick: a growing one may stop being a fence. */
+const FENCE_LINE = /^ {0,3}```/;
+
+/**
+ * `previous` with its last block grown, when `input` only changes the end of the last line
+ * of `previous.input` (past `kept` units) and that line is long enough to have settled what
+ * it begins: no block starts or ends differently, so the open block need not be lexed again
+ * (each update of a long paragraph cost its whole length). Block starts are decided at line
+ * starts, so what a growing line can still change is a definition, a fence, or a line of
+ * only structure units (a rule, a setext underline, a table's delimiter row).
+ */
+const growLastLine = (previous: ParseCache, input: string, kept: number): ParseCache | null => {
+  const before = previous.input;
+  const lineStart = before.lastIndexOf("\n") + 1;
+  if (kept - lineStart < SETTLED_LINE || input.indexOf("\n", kept) !== -1) return null;
+  const last = previous.blocks[previous.blocks.length - 1];
+  if (last === undefined || last.length < before.length - lineStart) return null;
+  // (A line of only structure units is decided by all of it.)
+  const line = input.slice(lineStart);
+  if (DEFINITION.test(line) || DEFINITION.test(before.slice(lineStart)) || FENCE_LINE.test(line)) {
+    return null;
+  }
+  if (STRUCTURE_ONLY.test(line.slice(0, SETTLED_LINE))) return null;
+  const blocks = previous.blocks.slice(0, -1);
+  blocks.push(input.slice(before.length - last.length));
+  return { ...previous, input, blocks };
+};
+
 /** `input` cut into blocks, from the last cut of a text when it can. */
-const cut = (previous: ParseCache | null, input: string): ParseCache => {
+const cut = (previous: ParseCache | null, input: string, kept: number): ParseCache => {
   if (previous?.input === input) return previous;
-  const reused = previous ? reuseParsedBlocks(previous, input, commonPrefix(previous.input, input)) : null;
+  const reused = previous
+    ? (growLastLine(previous, input, kept) ?? reuseParsedBlocks(previous, input, kept))
+    : null;
   return reused ?? { input, ...lexBlocks(input), verifiedCount: 0, verifiedLength: 0, label: false };
 };
 
@@ -404,9 +442,10 @@ const cutBlocks = (markdown: string): { blocks: string[]; whole: Whole } => {
     ? markdown.replace(lineEndingPattern, "\n")
     : markdown;
   // A text unlike the last one (another message) may have been cut before.
-  const unlike = !lastParse || commonPrefix(lastParse.input, input) < input.length >> 1;
+  const kept = lastParse ? commonPrefix(lastParse.input, input) : 0;
+  const unlike = !lastParse || kept < input.length >> 1;
   const known = unlike ? cuts.get(input) : undefined;
-  lastParse = known ?? cut(lastParse, input);
+  lastParse = known ?? cut(lastParse, input, kept);
   if (unlike && !known) cuts.set(input, lastParse);
   // Each block is its own Markdown document, so a text with link definitions stays one.
   if (lastParse.definitions.some(Boolean)) {
@@ -450,7 +489,7 @@ let lastChunks: ParseCache | null = null;
  */
 export const splitDefinitionBlock = (input: string): string[] | null => {
   if (input !== definitionInput) return null;
-  const parse = lastParse?.input === input ? lastParse : (lastChunks = cut(lastChunks, input));
+  const parse = lastParse?.input === input ? lastParse : (lastChunks = cut(lastChunks, input, lastChunks ? commonPrefix(lastChunks.input, input) : 0));
   const { blocks, verifiedCount } = parse;
   // The reused blocks were compared with the text already.
   let offset = parse.verifiedLength;
