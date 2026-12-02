@@ -109,3 +109,67 @@ const streamWith = (controls: boolean, animating: boolean) => {
     assert.ok(shown > updates * floor);
   });
 }
+
+// Random streams of long lines (a line that has settled what it begins is where the session
+// reuses its last split: see `SplitCache` in rill-stream), streamed in small pieces, against
+// Streamdown's DOM after every update.
+test("a streaming session shows Streamdown's DOM on streams of long lines", async () => {
+  const random = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+  const next = random(Number(process.env.GROW_SEED ?? 7));
+  const STARTS = ["", "", "", "# ", "> ", "- ", "1. ", "```", "---", "[a]: /u ", "1234567. ", "   12. ",
+    "[a very long definition label here ]:\n<div class=\"abcdefghijklmnopqrstuvwxyz\" "];
+  const WORDS = ["the", "supplier", "audit", "passed", "|", "-", "=", "`", "*", "_", "~", "<", ">", "[", "]", ":",
+    "x", "é", "]:", "/u", "[^1]", "[^1]: note", " ", "  "];
+  const theirs = mount(Streamdown);
+  const host = document.createElement("div");
+  const root = document.createElement("div");
+  root.className = ROOT_CLASS;
+  host.append(root);
+  let shown = 0;
+  let updates = 0;
+  for (let doc = 0; doc < Number(process.env.GROW_DOCS ?? 40); doc += 1) {
+    let text = "";
+    // Half the documents are plain words, where the session reuses its split most.
+    const words = next() < 0.5 ? 4 : WORDS.length;
+    for (let line = 0; line < 1 + Math.floor(next() * 5); line += 1) {
+      text += STARTS[Math.floor(next() * STARTS.length)];
+      for (let word = 0; word < 4 + Math.floor(next() * 14); word += 1) {
+        text += WORDS[Math.floor(next() * words)] + (next() < 0.7 ? " " : "");
+      }
+      text += next() < 0.3 ? "\n\n" : "\n";
+    }
+    root.textContent = ""; // (As the component does for a new text.)
+    const session = new Stream();
+    session.setOptions(false, true);
+    session.setLegacy(legacyTables(), legacyPre(), legacyMerge());
+    session.setSplitter(blockSplitter);
+    const renderer = createStreamRenderer(root, session, { memory: streamMemory(), tags: streamTags() });
+    for (let end = 1; end <= text.length; end += 1 + Math.floor(next() * 5)) {
+      const prefix = text.slice(0, end);
+      updates += 1;
+      if (!renderer.update(prefix)) continue;
+      shown += 1;
+      const settled = host.cloneNode(true) as Element;
+      settled.normalize();
+      const got = `${host.innerHTML}\n${textNodes(settled)}`;
+      await theirs.render(prefix, { isAnimating: true, controls: false });
+      const theirsSettled = theirs.host.cloneNode(true) as Element;
+      theirsSettled.normalize();
+      const want = `${theirs.host.innerHTML}\n${textNodes(theirsSettled)}`;
+      if (sortAttributes(got) !== sortAttributes(want)) {
+        let at = 0;
+        while (got[at] === want[at]) at += 1;
+        assert.fail(`${JSON.stringify(prefix)}\n  ours:       …${JSON.stringify(got.slice(Math.max(0, at - 60), at + 80))}\n  Streamdown: …${JSON.stringify(want.slice(Math.max(0, at - 60), at + 80))}`);
+      }
+    }
+    renderer.dispose();
+  }
+  await theirs.unmount();
+  console.log(`long lines: ${shown}/${updates} updates shown by rill-stream`);
+  assert.ok(shown > updates * 0.3);
+});

@@ -398,12 +398,16 @@ function givenPipeline(remark: PluggableList, rehype: PluggableList): Pipeline {
 const staticBlocks = (text: string): string[] => [text];
 
 /** Streamdown 2.7.1's `<Streamdown>`, rendering its blocks with rill. */
-export const Streamdown = memo(function Streamdown(givenProps: StreamdownProps<Args>) {
+/** `<Streamdown>`'s props, and whether the message streamed through rill-stream before. */
+type ExactProps = StreamdownProps<Args> & { streamed?: boolean };
+
+/**
+ * Streamdown's components with rill's blocks: what a message renders with when the
+ * streaming renderer does not show it (or no longer does). A component of its own, so that
+ * a streaming message, which updates many times, does not run any of this on each update.
+ */
+function ExactStreamdown(givenProps: ExactProps) {
   const props = givenProps as Props;
-  // Streamdown's default setup streams through rill-stream once its build has loaded,
-  // until the text needs the exact path or a control is used.
-  const streamRoot = useStreamRoot(props);
-  const streaming = streamRoot !== null;
   const { plugins, prefix, fallbackComponent, translations, icons } = props;
   const engine = props.engine ?? (rillEngine as Engine<Args>);
   const args = props.engineArgs ?? NO_ARGS;
@@ -424,7 +428,7 @@ export const Streamdown = memo(function Streamdown(givenProps: StreamdownProps<A
   // keeps it); one that has not renders its blocks from one Block. Per-block props
   // (`dir`, animation, a page's own splitter or Block) keep Streamdown's blocks.
   const streamed = useRef(false);
-  if (props.isAnimating) streamed.current = true;
+  if (props.isAnimating || givenProps.streamed) streamed.current = true;
   // (Not while rendering on the server or hydrating: the server may have rendered with
   // Streamdown's Blocks, and a whole text's root whitespace is not theirs.)
   const serverFormat = useServerFormat();
@@ -502,7 +506,6 @@ export const Streamdown = memo(function Streamdown(givenProps: StreamdownProps<A
   // rill's port gives the same text, so Streamdown is told not to.
   const { children } = props;
   const heals =
-    !streaming &&
     typeof children === "string" &&
     props.mode !== "static" &&
     props.parseIncompleteMarkdown !== false &&
@@ -514,9 +517,9 @@ export const Streamdown = memo(function Streamdown(givenProps: StreamdownProps<A
   const {
     engine: _engine,
     engineArgs: _engineArgs,
+    streamed: _streamed,
     ...streamdownProps
   } = props;
-  if (streamRoot) return streamRoot;
   if (staticMode) {
     // Streamdown's streaming path with one block, no remend and no caret renders what its
     // static path does; `Block` gives the components the context static mode would.
@@ -564,6 +567,17 @@ export const Streamdown = memo(function Streamdown(givenProps: StreamdownProps<A
         : Block,
     } as BaseStreamdownProps)
   );
+}
+
+/** `<Streamdown>`: a message in Streamdown's default setup streams through rill-stream once
+ * its build has loaded, until the text needs the exact path or a control is used. */
+export const Streamdown = memo(function Streamdown(givenProps: StreamdownProps<Args>) {
+  const streamRoot = useStreamRoot(givenProps as Props);
+  // A message that has streamed keeps a Block per block when it hands off.
+  const streamed = useRef(false);
+  if (givenProps.isAnimating) streamed.current = true;
+  if (streamRoot) return streamRoot;
+  return createElement(ExactStreamdown, { ...givenProps, streamed: streamed.current });
 }, sameStreamdownProps as never) as unknown as (<A extends Args = []>(
   props: StreamdownProps<A>
 ) => ReactElement) & { displayName?: string };
