@@ -7,7 +7,7 @@ import { test } from "node:test";
 const { default: remend } = await import("remend");
 const { parseMarkdownIntoBlocks } = await import("streamdown");
 const { Tokenizer } = await import("marked");
-const { blockCuts } = await import("../src/blocks.ts");
+const { blockCuts, parseMarkdownIntoBlocks: rillBlocks } = await import("../src/blocks.ts");
 
 const cutsOf = (blocks: string[]): number[] => {
   const cuts = [0];
@@ -31,7 +31,7 @@ function random(seed: number): () => number {
 
 const STARTS = ["", "", "", "# ", "> ", "- ", "* ", "1. ", "   ", "    ", "```", "```ts ", "~~~", "<div>", "<b>", "|", "---", "***", "[a]: /u ", "$$",
   "1234567. ", "   12. ", "  #  ", "   ```", "  ~~~~ ", "- [ ] ", "+ ", "1) ", "123456789. ", "  >  ", "\t- ", "[a very long definition label here ", "-".repeat(30), "= ".repeat(14), "| --- | --- | --- | --- | ", "*".repeat(26), "_ ".repeat(13), "- ".repeat(13), "`".repeat(30), "~".repeat(30), "``` ".repeat(8), "<div class=\"abcdefghijklmnopqrstuvwxyz\" "];
-const WORDS = ["the", "supplier", "audit", "passed", "|", "-", "=", "`", "*", "_", "~", "<", ">", "[", "]", "$", "#", "1.", "x", "é", "  ", ":", "]:", "x]", "/u", "> ", "<!--", "-->", "$$"];
+const WORDS = ["the", "supplier", "audit", "passed", "|", "-", "=", "`", "*", "_", "~", "<", ">", "[", "]", "$", "#", "1.", "x", "é", "  ", "\t", " \t", "\t ", ":", "]:", "x]", "/u", "> ", "<!--", "-->", "$$"];
 
 function document(next: () => number): string {
   let text = "";
@@ -50,22 +50,30 @@ test("a growing long line gives Streamdown's block split at every update", () =>
   let updates = 0;
   for (let doc = 0; doc < Number(process.env.GROW_DOCS ?? 2000); doc += 1) {
     const text = document(next);
-    blockCuts("unrelated"); // A new message: nothing is kept from the last one.
-    let before = "";
-    // A stream mostly grows; now and then it is cut back, as an edit or a regenerated answer.
-    for (let end = 1; end <= text.length; end += 1 + Math.floor(next() * 5)) {
-      if (next() < 0.05) end = Math.max(1, end - 1 - Math.floor(next() * 30));
-      const healed = remend(text.slice(0, end));
-      const blocks = parseMarkdownIntoBlocks(healed);
-      const got = Array.from(blockCuts(healed));
-      // A text rill keeps whole (footnotes, link definitions) is one block in Streamdown too.
-      if (got[0] === 1 || got[0] === 3) assert.equal(blocks.length, 1, JSON.stringify({ before, healed }));
-      // (Blocks that do not make the text take the exact path.)
-      if (got[0] === 0 && blocks.join("").length === healed.length) {
-        assert.deepEqual(got, blocks.length === 1 ? [0] : cutsOf(blocks), JSON.stringify({ before, healed }));
+    // The text as it arrives, and healed as a stream's are (healing settles trailing spaces).
+    for (const heal of [(s: string) => s, remend]) {
+      blockCuts("unrelated"); // A new message: nothing is kept from the last one.
+      let before = "";
+      // A stream mostly grows; now and then it is cut back, as an edit or a regenerated answer.
+      for (let end = 1; end <= text.length; end += 1 + Math.floor(next() * 5)) {
+        if (next() < 0.05) end = Math.max(1, end - 1 - Math.floor(next() * 30));
+        const healed = heal(text.slice(0, end));
+        const blocks = parseMarkdownIntoBlocks(healed);
+        const where = JSON.stringify({ before, healed });
+        // The blocks themselves are Streamdown's, string for string (marked rewrites some ends,
+        // such as a list's trailing space, and Streamdown's blocks keep that).
+        assert.deepEqual(rillBlocks(healed), blocks, where);
+        const got = Array.from(blockCuts(healed));
+        // A text rill keeps whole (footnotes, link definitions) is one block in Streamdown too.
+        if (got[0] === 1 || got[0] === 3) assert.equal(blocks.length, 1, where);
+        // Cuts are offsets into the text, given when the blocks make up its length.
+        if (got[0] === 0) {
+          assert.equal(blocks.join("").length, healed.length, where);
+          assert.deepEqual(got, blocks.length === 1 ? [0] : cutsOf(blocks), where);
+        }
+        before = healed;
+        updates += 1;
       }
-      before = healed;
-      updates += 1;
     }
   }
   assert.ok(updates > 10000);

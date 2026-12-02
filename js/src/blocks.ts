@@ -89,6 +89,8 @@ interface ParseCache {
   blocks: string[];
   /** Whether each block holds a link definition (they make the input one block). */
   definitions: boolean[];
+  /** Whether the last token is a list or a quote (see `Lexed`). */
+  listEnd: boolean;
   input: string;
   verifiedCount: number;
   verifiedLength: number;
@@ -97,7 +99,8 @@ interface ParseCache {
   label: boolean;
 }
 
-type Lexed = { blocks: string[]; definitions: boolean[] };
+/** `listEnd`: the last token is a list or a quote, whose raw text marked rewrites at its end. */
+type Lexed = { blocks: string[]; definitions: boolean[]; listEnd: boolean };
 
 /** How deep `blockTokens` calls are nested, and the depth each running list tokenizer
  * was called at (lists nest through blockquotes and items). */
@@ -184,7 +187,9 @@ const lexBlocks = (markdown: string): Lexed => {
   });
   lexer.blockTokens(markdown, tokens);
   const { blocks, definitions } = mergeTokensIntoBlocks(tokens, defined);
-  return { blocks: copyBlocks(blocks), definitions };
+  const last = tokens.findLast((token) => token.type !== "space");
+  const listEnd = last?.type === "list" || last?.type === "blockquote";
+  return { blocks: copyBlocks(blocks), definitions, listEnd };
 };
 
 const blankLineEnding = "\n\n";
@@ -199,7 +204,10 @@ const countStableBlocks = (blocks: string[]): number => {
 const copyString = (value: string): string => ` ${value}`.slice(1);
 const copyBlocks = (blocks: string[]): string[] => blocks.map(copyString);
 
-const mergeTokensIntoBlocks = (tokens: Token[], defined: Set<number>): Lexed => {
+const mergeTokensIntoBlocks = (
+  tokens: Token[],
+  defined: Set<number>
+): Pick<Lexed, "blocks" | "definitions"> => {
   const mergedBlocks: string[] = [];
   const definitions: boolean[] = [];
   const htmlStack: string[] = [];
@@ -304,6 +312,7 @@ const reuseParsedBlocks = (
     input,
     blocks: previous.blocks.slice(0, stableCount).concat(tail.blocks),
     definitions: previous.definitions.slice(0, stableCount).concat(tail.definitions),
+    listEnd: tail.listEnd,
     verifiedCount,
     verifiedLength,
     label,
@@ -366,14 +375,17 @@ const growLastLine = (previous: ParseCache, input: string, kept: number): ParseC
   if (kept - lineStart < SETTLED_LINE || input.indexOf("\n", kept) !== -1) return null;
   const last = previous.blocks[previous.blocks.length - 1];
   if (last === undefined || last.length < before.length - lineStart) return null;
-  // (A line of only structure units is decided by all of it.)
+  // Marked rewrites the end of a list or quote that gains a trailing space or tab (the space
+  // becomes a newline), so the last block is no longer the text's own end.
+  if (previous.listEnd && /[ \t]$/.test(input)) return null;
+  // A link definition's destination (and title) may follow its label on the next lines, so the
+  // block is checked whole; and a line of only structure units is decided by all of it.
   const line = input.slice(lineStart);
-  if (DEFINITION.test(line) || DEFINITION.test(before.slice(lineStart)) || FENCE_LINE.test(line)) {
-    return null;
-  }
+  const block = input.slice(before.length - last.length);
+  if (DEFINITION.test(block) || DEFINITION.test(last) || FENCE_LINE.test(line)) return null;
   if (STRUCTURE_ONLY.test(line.slice(0, SETTLED_LINE))) return null;
   const blocks = previous.blocks.slice(0, -1);
-  blocks.push(input.slice(before.length - last.length));
+  blocks.push(block);
   return { ...previous, input, blocks };
 };
 
