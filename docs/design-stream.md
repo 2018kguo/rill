@@ -1,6 +1,10 @@
 # rill stream: a bottom-up engine
 
-Status: design, Nov 2026. Branch `rewrite/stream`.
+Status: shipped in rill 0.5 (Nov 2026). This page is the design as it was written; where it
+and the code differ, the code is right. One difference: rill-stream no longer ports marked's
+block splitter. The session asks the page's own `marked` where blocks start (`js/src/blocks.ts`),
+so the split follows the version the page installed (see
+[the reference](reference.md#your-dependencies-versions)).
 
 ## Why
 

@@ -105,7 +105,8 @@ should work the same way, but CI doesn't check them.
 
 | Import | What it gives you |
 |---|---|
-| `@2018kguo/rill/streamdown` | `Streamdown` and `Block`, plus everything `streamdown` exports. Also `setFallbackListener`, `setRillHighlight(false)` to keep Shiki for code, `setHighlightWasm(url)` for bundlers that don't place the highlighter's WebAssembly themselves, and `preloadHighlighting()` |
+| `@2018kguo/rill/streamdown` | `Streamdown` and `Block`, plus everything `streamdown` exports. Also `setFallbackListener`, `setRillHighlight(false)` to keep Shiki for code, `setHighlightWasm(url)` for bundlers that don't place the highlighter's WebAssembly themselves, `preloadHighlighting()`, `initStream` and `loadStream`, and `legacyBehaviors()` (see [your dependencies' versions](#your-dependencies-versions)) |
+| `@2018kguo/rill/stream` | `Streamdown` for pages that care about download size (under 100 KB gzipped with its WebAssembly): a message in Streamdown's default setup streams through rill-stream alone, and the full drop-in, with Streamdown, loads when a message first needs it. Also `initStream` and `loadStream` |
 | `@2018kguo/rill/code` | `code` and `createCodePlugin({ themes })`, like `@streamdown/code`'s, but highlighting with rill-highlight instead of Shiki. The page loads only the list of languages |
 | `@2018kguo/rill/engine` | `defineEngine`, for [custom builds](#custom-builds). `rillEngine` is the prebuilt build, defined the same way |
 | `@2018kguo/rill/conformance` | `checkEngine`, which compares a custom build with the JavaScript plugins it copies |
@@ -119,22 +120,36 @@ The drop-in starts downloading the WebAssembly as soon as the browser evaluates
 
 ### The streaming renderer
 
-When `<Streamdown>` gets only props that don't change Streamdown's default DOM
-(`children` as a string, `isAnimating`, `mode="streaming"`, `className`, `controls` as
-a boolean, `dir` as `ltr` or `rtl`, `lineNumbers`, `codeBlockMaxHeight`, `linkSafety`,
-`shikiTheme`, `animated={false}`, and `data-*`/`aria-*` attributes), it renders with
-rill-stream: a second, smaller WebAssembly module that renders only the part of the
-text that can still change on each update, and edits the DOM in place. React owns just
-the root element. The DOM is Streamdown's, byte for byte.
+When `<Streamdown>` gets only props it can reproduce (`children` as a string,
+`isAnimating`, `mode="streaming"`, `className`, `controls` as a boolean, `dir` as `ltr`
+or `rtl`, `lineNumbers`, `codeBlockMaxHeight`, `linkSafety`, `shikiTheme`,
+`parseIncompleteMarkdown` left on, `animated={false}`, and `data-*` and `aria-*`
+attributes), it renders with rill-stream: a second, smaller WebAssembly module that
+renders only the part of the text that can still change on each update, and edits the
+DOM in place. React owns just the root element. The DOM is Streamdown's, byte for byte.
+
+Your own `components` for `a`, `table` and `span`, and `plugins.code`, `plugins.mermaid`
+and `plugins.renderers`, stay on this path: each such element is rendered by your
+component, in a React portal inside the streamed DOM (an island), with the props
+Streamdown would give it. A message that streams and then finishes (`mode="static"`)
+keeps the DOM it streamed, unless the text needed repair.
 
 A message goes back to the regular path, for good, when its text holds something
-rill-stream doesn't render itself (raw HTML, footnotes, math, images, reference
-definitions, tabs, and a few rare cases), or when someone clicks one of its buttons (a
-link, a code block's or table's controls): Streamdown's components then render the same
-DOM, and the click reaches the same button there. `initStream(bytes)` starts the
-module from its bytes where the page serves the WebAssembly itself
-(`@2018kguo/rill/wasm/rill_stream_bg.wasm`); otherwise the drop-in fetches it on first
-use.
+rill-stream doesn't render itself (raw HTML inside a line, images, reference
+definitions with long or nested labels, escaped pipes in a table, and a few other rare
+cases), or when someone clicks one of its buttons (a link, a code block's or table's
+controls): Streamdown's components then render the same DOM, and the click reaches the
+same button there. Footnotes and reference definitions stream, as one block, because
+Streamdown keeps a text that holds them as one block.
+
+The streaming view (its React component, the DOM renderer and the islands) and the
+WebAssembly load on first use, so a page that has not shown a message yet does not carry
+them; until they arrive the drop-in renders with Streamdown's components, and the light
+entry shows an empty root. `initStream(bytes)` starts the module from its bytes where
+the page serves the WebAssembly itself (`@2018kguo/rill/wasm/rill_stream_bg.wasm`), and
+everything it needs is ready when the promise resolves. `loadStream()` fetches it, and
+warms marked's block rules while the page is idle, so a stream's first update does not
+pay for compiling them.
 
 ### Using rill under Streamdown's own component
 
@@ -182,6 +197,31 @@ What this path can't do:
 Without rehype-raw in `rehypePlugins` (Streamdown then shows raw HTML as text), or with
 `disableAutolinkProtocols` or any other remark plugin `<Streamdown>` adds, every document
 renders in JavaScript.
+
+## Your dependencies' versions
+
+rill reproduces what Streamdown's dependencies do to a message, and some of them have
+changed their output between versions:
+
+| Dependency | What changed |
+|---|---|
+| `hast-util-raw` 9.2 | a table's whitespace stays where it was, and a code block no longer keeps its leading blank line |
+| `tailwind-merge` 3.7.1 | `sr-only` clears the margin classes beside it |
+| `mdast-util-to-hast` 13.2.2 | footnote back-references are counted after every definition has rendered |
+| `marked` 18.3.0 | blockquotes, lists and tables are cut into blocks differently |
+
+When `@2018kguo/rill/streamdown` loads, rill reads which of these your page installed
+and renders what they render: block cuts come from the page's own `marked`, and the other
+three set flags that the WebAssembly follows. A fresh install and a locked one both match
+Streamdown; CI checks each (see [conformance.md](conformance.md#your-dependencies-versions)).
+The light entry (`@2018kguo/rill/stream`) does not read them, because that would load
+Streamdown's dependencies; it renders as the current versions do.
+
+`legacyBehaviors()` returns what rill found, `{ tables, pre, merge, footnotes }`, each
+true where the installed version is the older one. You need it only to run rill's Rust
+build beside your own JavaScript pipeline, as a conformance harness does (the example
+binary in `crates/rill/examples/stdio.rs` takes `--legacy-tables`, `--legacy-pre`,
+`--legacy-merge` and `--legacy-footnotes`).
 
 ## Plugins on the prebuilt build
 

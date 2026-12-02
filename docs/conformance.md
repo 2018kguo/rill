@@ -56,6 +56,24 @@ component is checked separately:
 
 Every difference one of these finds becomes a document in the test corpus.
 
+## Your dependencies' versions
+
+Streamdown's dependencies change their output between versions, and a page's lockfile
+decides which it gets (see [the reference](reference.md#your-dependencies-versions)). So
+CI runs the suites twice: with this repository's lockfile, and in a copy installed
+without one (the `latest-dependencies` job), where the examples and the package tests
+run against whatever the newest versions of `streamdown`'s dependencies are. A
+difference between the two runs is a behavior rill has to detect and follow, not a test
+to loosen. The conformance scripts read the same detection (`legacyBehaviors()`) and pass
+it to the Rust build, so the Rust side is compared with the pipeline the page would run.
+
+Two things about running the tests. They run under Node in CI (`npm test` is
+`node --test`, one process per file), and a test that compares rill with Streamdown must
+load `src/streamdown.ts` itself so the detection runs; Bun runs every file in one
+process, where another file's import can hide the omission. A few of the timing tests
+(`doubling.test.ts`, which checks that an update's cost does not grow with the answer)
+measure wall-clock ratios and can fail once on a busy CI machine; they pass on a rerun.
+
 ## Known differences
 
 All of them are in rare shapes, and most only change the recorded position of a node, not

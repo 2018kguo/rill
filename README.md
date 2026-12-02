@@ -12,8 +12,8 @@ freeze the page. rill replaces the work behind
 [Streamdown](https://github.com/vercel/streamdown) while keeping its component,
 styles and interactive controls. Change the imports below to try it.
 
-In the recorded browser workloads, long chats opened **4–8× sooner** and
-used less JavaScript heap. The comparison checks matching final HTML;
+In the recorded browser workloads, long chats opened **5–7× sooner**, streamed
+answers finished **4–5× sooner**, and the page used less JavaScript heap. The comparison checks matching final HTML;
 [compatibility and fallbacks](#fallbacks) define where the fast path applies.
 
 ![Streamdown on the left and rill on the right, recorded at 10× CPU throttle: streaming a table, streaming a long answer, typing while a long chat opens, then the benchmark results](docs/rill-film.gif)
@@ -63,10 +63,10 @@ of runs that alternate between the two engines.
 
 | Scenario | Done sooner | Less JS execution time | Stutter, Streamdown / rill | Memory, Streamdown / rill |
 |---|---:|---:|---:|---:|
-| Open a chat of 18 long answers | 4.4× | 6.6× | 6.1 s / 1.4 s | 41.8 / 13.9 MB |
-| Open a code-heavy chat | 8.2× | 11.9× | 5.1 s / 0.5 s | 41.8 / 9.1 MB |
-| Stream a 118-row table | 4.2× | 14.5× | 15.4 s / 44 ms | 12.4 / 8.5 MB |
-| Stream a 56 KB answer | 5.2× | 13.7× | 123 s / 99 ms | 20.3 / 11.6 MB |
+| Open a chat of 18 long answers | 4.7× | 6.8× | 5.6 s / 1.2 s | 41.9 / 14.5 MB |
+| Open a code-heavy chat | 7.3× | 10.4× | 4.7 s / 0.6 s | 41.8 / 9.7 MB |
+| Stream a 118-row table | 4.0× | 17.0× | 13.4 s / 29 ms | 12.4 / 9.0 MB |
+| Stream a 56 KB answer | 4.9× | 21.3× | 111 s / 65 ms | 20.5 / 12.2 MB |
 
 *JS execution time* is time the main thread spent running JavaScript, garbage collection
 included. *Stutter* is how long the main thread stayed busy past 50 ms in a frame,
@@ -76,7 +76,7 @@ The table measures a page that does nothing but render Markdown. A real app spen
 on other work too, and that time is the same with either engine: React rendering the
 message list, the sidebar and the chat state. So the time ratios come out smaller, while
 the memory saved carries over. In Vercel's [ai-chatbot](https://github.com/vercel/ai-chatbot)
-template, changing the one import made an 18-answer chat open 3.1× faster (4.4× on the
+template (measured with rill 0.4), changing the one import made an 18-answer chat open 3.1× faster (4.4× on the
 Markdown-only page), with 3.7× less JS execution time (6.6× there) and a JavaScript heap of
 22 MB instead of 49.
 
@@ -90,6 +90,10 @@ rill keeps Streamdown's component and changes how the work gets done:
 - **Reuse completed blocks.** Streamdown re-reads the whole answer on every update, so
   long answers get slower as they grow. rill remembers its work between updates, so
   most updates avoid reparsing the completed blocks.
+- **A streaming message edits the DOM in place.** For a message in Streamdown's default
+  setup, a small WebAssembly session works out what each update changed and applies it as
+  DOM edits; React renders the root once. Your own `components` and code blocks still
+  render as React, in portals inside that DOM.
 - **Tables stream a row at a time.** A table being written re-renders only its new row,
   not the whole table.
 - **Finished text is plain HTML.** React only builds the interactive parts (buttons,
@@ -101,6 +105,29 @@ rill keeps Streamdown's component and changes how the work gets done:
 - **Code highlighting off the main thread,** with the same colors as Shiki.
 
 [how-it-works.md](docs/how-it-works.md) explains the parsing, rendering and worker design.
+
+## A lighter entry
+
+`@2018kguo/rill/stream` is `<Streamdown>` for pages that care about download size. A
+message in Streamdown's default setup streams through rill-stream alone, under 100 KB
+gzipped with its WebAssembly, and the full drop-in (with Streamdown) loads the first time
+a message needs it. The streaming view and the WebAssembly load on first use in both
+entries, so a page that has not shown a message yet does not carry them.
+
+```diff
+- import { Streamdown } from "streamdown";
++ import { Streamdown } from "@2018kguo/rill/stream";
+```
+
+## It follows your Streamdown's dependencies
+
+Streamdown's dependencies change their output between versions: how a table's whitespace
+is kept, whether `sr-only` clears its margins, where `marked` cuts a blockquote. A page's
+lockfile decides which it gets. When `@2018kguo/rill/streamdown` loads, rill reads the
+versions your page installed and renders what they render, so a locked install and a
+fresh one both match Streamdown. CI runs the tests both ways. [The
+reference](docs/reference.md#your-dependencies-versions) lists what it follows, and
+`legacyBehaviors()` reports what it found.
 
 ## Compatibility
 
