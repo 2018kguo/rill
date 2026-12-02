@@ -28,7 +28,9 @@ const BOOK = ["rust-lang/book", "1500248d8f230566e4ec9f27fcbb8fe9e2898ab1", "src
 const raw = (repo, sha, path) => `https://raw.githubusercontent.com/${repo}/${sha}/${path}`;
 
 async function text(url) {
-  const response = await fetch(url);
+  // (GitHub's API rate-limits an unauthenticated runner; CI passes its token.)
+  const token = process.env.GITHUB_TOKEN;
+  const response = await fetch(url, token ? { headers: { Authorization: `Bearer ${token}` } } : {});
   if (!response.ok) throw new Error(`${response.status} ${url}`);
   return response.text();
 }

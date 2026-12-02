@@ -37,6 +37,8 @@ jobs:
       # Real-world Markdown at pinned commits (conformance/real.jsonl, not checked in),
       # which remend.mjs, blocks.mjs and ssr.tsx read.
       - run: node conformance/real.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - run: cargo test --workspace
       - name: Conformance against Streamdown's JavaScript pipeline
         run: |
