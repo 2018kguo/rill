@@ -32,20 +32,29 @@ function update(text: string): void {
   rill.markup!(pieces.at(-1)!, {}, options);
 }
 
-/** Streams `text`; the time of its last `TIMED` updates, best of a few streams. */
+/** Streams `text` once; the time of its last `TIMED` updates. */
 function lastUpdates(text: string): number {
-  let best = Number.POSITIVE_INFINITY;
-  for (let round = 0; round < 3; round += 1) {
-    const ends: number[] = [];
-    for (let end = CHUNK; end < text.length; end += CHUNK) ends.push(end);
-    ends.push(text.length);
-    const timedFrom = ends.length - TIMED;
-    let start = 0;
-    for (const [index, end] of ends.entries()) {
-      if (index === timedFrom) start = performance.now();
-      update(text.slice(0, end));
+  const ends: number[] = [];
+  for (let end = CHUNK; end < text.length; end += CHUNK) ends.push(end);
+  ends.push(text.length);
+  const timedFrom = ends.length - TIMED;
+  let start = 0;
+  for (const [index, end] of ends.entries()) {
+    if (index === timedFrom) start = performance.now();
+    update(text.slice(0, end));
+  }
+  return performance.now() - start;
+}
+
+/** Each size's best time over a few rounds. A round streams every size in turn, so a busy
+ * moment on a shared machine (CI runs test files side by side) reaches all of them, and
+ * each size's best round is a quiet one. */
+function bestTimes(texts: string[]): number[] {
+  const best = texts.map(() => Number.POSITIVE_INFINITY);
+  for (let round = 0; round < 5; round += 1) {
+    for (const [index, text] of texts.entries()) {
+      best[index] = Math.min(best[index]!, lastUpdates(text));
     }
-    best = Math.min(best, performance.now() - start);
   }
   return best;
 }
@@ -67,7 +76,7 @@ const families: Record<string, (n: number) => string> = {
 for (const [name, build] of Object.entries(families)) {
   test(`streaming ${name}: per-update cost does not grow with the answer`, () => {
     const sizes = [4096, 8192, 16384, 32768];
-    const times = sizes.map((size) => lastUpdates(build(size)));
+    const times = bestTimes(sizes.map((size) => build(size)));
     const report = sizes.map((size, index) => `${size}: ${times[index]!.toFixed(2)} ms`).join(", ");
     for (let index = 1; index < sizes.length; index += 1) {
       assert.ok(times[index]! <= 2.2 * times[index - 1]!, `grows faster than 2.2x per doubling (${report})`);

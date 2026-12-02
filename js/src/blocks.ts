@@ -89,6 +89,8 @@ interface ParseCache {
   blocks: string[];
   /** Whether each block holds a link definition (they make the input one block). */
   definitions: boolean[];
+  /** Whether the last token is a list or a quote (see `Lexed`). */
+  listEnd: boolean;
   input: string;
   verifiedCount: number;
   verifiedLength: number;
@@ -97,7 +99,8 @@ interface ParseCache {
   label: boolean;
 }
 
-type Lexed = { blocks: string[]; definitions: boolean[] };
+/** `listEnd`: the last token is a list or a quote, whose raw text marked rewrites at its end. */
+type Lexed = { blocks: string[]; definitions: boolean[]; listEnd: boolean };
 
 /** How deep `blockTokens` calls are nested, and the depth each running list tokenizer
  * was called at (lists nest through blockquotes and items). */
@@ -184,7 +187,9 @@ const lexBlocks = (markdown: string): Lexed => {
   });
   lexer.blockTokens(markdown, tokens);
   const { blocks, definitions } = mergeTokensIntoBlocks(tokens, defined);
-  return { blocks: copyBlocks(blocks), definitions };
+  const last = tokens.findLast((token) => token.type !== "space");
+  const listEnd = last?.type === "list" || last?.type === "blockquote";
+  return { blocks: copyBlocks(blocks), definitions, listEnd };
 };
 
 const blankLineEnding = "\n\n";
@@ -199,7 +204,10 @@ const countStableBlocks = (blocks: string[]): number => {
 const copyString = (value: string): string => ` ${value}`.slice(1);
 const copyBlocks = (blocks: string[]): string[] => blocks.map(copyString);
 
-const mergeTokensIntoBlocks = (tokens: Token[], defined: Set<number>): Lexed => {
+const mergeTokensIntoBlocks = (
+  tokens: Token[],
+  defined: Set<number>
+): Pick<Lexed, "blocks" | "definitions"> => {
   const mergedBlocks: string[] = [];
   const definitions: boolean[] = [];
   const htmlStack: string[] = [];
@@ -249,6 +257,20 @@ const mergeTokensIntoBlocks = (tokens: Token[], defined: Set<number>): Lexed => 
   return { blocks: mergedBlocks, definitions };
 };
 
+/** A text with every kind of block marked's lexer has a rule for. */
+const WARM =
+  "# Heading\n\nSetext\n===\n\n> quote\n\n- item\n  - nested\n\n1. one\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n" +
+  "```ts\ncode\n```\n\n<div>\nhtml\n</div>\n\n---\n\n[a]: /u\n\ntext *em* `code`\n";
+
+/**
+ * Lexes `WARM` once, so the engine has compiled marked's block rules (large regular
+ * expressions, each compiled when it first runs: about 5 ms of a stream's first update)
+ * before an answer needs them. It leaves no state behind.
+ */
+export const warmBlocks = (): void => {
+  lexBlocks(WARM);
+};
+
 /** `reuseParsedBlocks` for an input that keeps the last one's first `kept` units. */
 const reuseParsedBlocks = (
   previous: ParseCache,
@@ -290,6 +312,7 @@ const reuseParsedBlocks = (
     input,
     blocks: previous.blocks.slice(0, stableCount).concat(tail.blocks),
     definitions: previous.definitions.slice(0, stableCount).concat(tail.definitions),
+    listEnd: tail.listEnd,
     verifiedCount,
     verifiedLength,
     label,
@@ -327,10 +350,51 @@ function openLabel(open: boolean, text: string): boolean {
   return open;
 }
 
+/** Units of a last line that must stay as they were for what it starts to stay (a marker, a
+ * fence, a tag are all decided within a dozen). */
+const SETTLED_LINE = 24;
+/** A link definition's `]:` is completed by its destination, whatever the line holds before. */
+const DEFINITION = /\]:/;
+/** A line of only these is a table's delimiter row, a setext underline or a thematic break:
+ * those depend on the whole line. */
+const STRUCTURE_ONLY = /^[-=_*+|:~ \t]*$/;
+/** A backtick fence's info string cannot hold a backtick: a growing one may stop being a fence. */
+const FENCE_LINE = /^ {0,3}```/;
+
+/**
+ * `previous` with its last block grown, when `input` only changes the end of the last line
+ * of `previous.input` (past `kept` units) and that line is long enough to have settled what
+ * it begins: no block starts or ends differently, so the open block need not be lexed again
+ * (each update of a long paragraph cost its whole length). Block starts are decided at line
+ * starts, so what a growing line can still change is a definition, a fence, or a line of
+ * only structure units (a rule, a setext underline, a table's delimiter row).
+ */
+const growLastLine = (previous: ParseCache, input: string, kept: number): ParseCache | null => {
+  const before = previous.input;
+  const lineStart = before.lastIndexOf("\n") + 1;
+  if (kept - lineStart < SETTLED_LINE || input.indexOf("\n", kept) !== -1) return null;
+  const last = previous.blocks[previous.blocks.length - 1];
+  if (last === undefined || last.length < before.length - lineStart) return null;
+  // Marked rewrites the end of a list or quote that gains a trailing space or tab (the space
+  // becomes a newline), so the last block is no longer the text's own end.
+  if (previous.listEnd && /[ \t]$/.test(input)) return null;
+  // A link definition's destination (and title) may follow its label on the next lines, so the
+  // block is checked whole; and a line of only structure units is decided by all of it.
+  const line = input.slice(lineStart);
+  const block = input.slice(before.length - last.length);
+  if (DEFINITION.test(block) || DEFINITION.test(last) || FENCE_LINE.test(line)) return null;
+  if (STRUCTURE_ONLY.test(line.slice(0, SETTLED_LINE))) return null;
+  const blocks = previous.blocks.slice(0, -1);
+  blocks.push(block);
+  return { ...previous, input, blocks };
+};
+
 /** `input` cut into blocks, from the last cut of a text when it can. */
-const cut = (previous: ParseCache | null, input: string): ParseCache => {
+const cut = (previous: ParseCache | null, input: string, kept: number): ParseCache => {
   if (previous?.input === input) return previous;
-  const reused = previous ? reuseParsedBlocks(previous, input, commonPrefix(previous.input, input)) : null;
+  const reused = previous
+    ? (growLastLine(previous, input, kept) ?? reuseParsedBlocks(previous, input, kept))
+    : null;
   return reused ?? { input, ...lexBlocks(input), verifiedCount: 0, verifiedLength: 0, label: false };
 };
 
@@ -404,9 +468,10 @@ const cutBlocks = (markdown: string): { blocks: string[]; whole: Whole } => {
     ? markdown.replace(lineEndingPattern, "\n")
     : markdown;
   // A text unlike the last one (another message) may have been cut before.
-  const unlike = !lastParse || commonPrefix(lastParse.input, input) < input.length >> 1;
+  const kept = lastParse ? commonPrefix(lastParse.input, input) : 0;
+  const unlike = !lastParse || kept < input.length >> 1;
   const known = unlike ? cuts.get(input) : undefined;
-  lastParse = known ?? cut(lastParse, input);
+  lastParse = known ?? cut(lastParse, input, kept);
   if (unlike && !known) cuts.set(input, lastParse);
   // Each block is its own Markdown document, so a text with link definitions stays one.
   if (lastParse.definitions.some(Boolean)) {
@@ -450,7 +515,7 @@ let lastChunks: ParseCache | null = null;
  */
 export const splitDefinitionBlock = (input: string): string[] | null => {
   if (input !== definitionInput) return null;
-  const parse = lastParse?.input === input ? lastParse : (lastChunks = cut(lastChunks, input));
+  const parse = lastParse?.input === input ? lastParse : (lastChunks = cut(lastChunks, input, lastChunks ? commonPrefix(lastChunks.input, input) : 0));
   const { blocks, verifiedCount } = parse;
   // The reused blocks were compared with the text already.
   let offset = parse.verifiedLength;

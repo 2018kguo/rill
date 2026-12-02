@@ -12,6 +12,8 @@ export function noteKept(before: string, after: string, length: number): void {
 /** A length both texts start with: the longest one, or what `noteKept` said. */
 export function commonPrefix(before: string, after: string): number {
   if (kept && kept.after === after && kept.before === before) return kept.length;
+  // (A text that only grew: one native comparison.)
+  if (after.length >= before.length && after.startsWith(before)) return before.length;
   const limit = Math.min(before.length, after.length);
   let length = 0;
   // Native comparisons of shrinking chunks instead of a loop over every unit.

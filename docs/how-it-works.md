@@ -118,6 +118,30 @@ from the new lines alone. And the loop over the pieces now starts at the first p
 whose text or definitions changed, instead of at the first piece. Together they cut the
 JS execution time of streaming the chapter by about 17%.
 
+### A streamed message edits the DOM instead of rendering React components
+
+For a message in Streamdown's default setup, rill goes one step further than reusing
+blocks: it doesn't render the message with React at all while it streams. A small
+WebAssembly session (rill-stream) keeps the text, heals it the way Streamdown's
+`remend` does, and on each update works out only what changed: the finished blocks stay
+as they are, the block being written is parsed again, and the result is a short list of
+DOM edits (append this text, open that element, change that attribute). A thin
+JavaScript layer applies them to a root element that React renders once and never
+touches again.
+
+The parts that need React, such as your own link or table components and highlighted
+code blocks, are rendered into portals inside that DOM, so they keep their props, context
+and events. Anything the session can't reproduce exactly hands the whole message to the
+regular path.
+
+Two details keep the cost per update flat. Where the blocks start is decided by the
+page's own `marked` (Streamdown's splitter), and an update that only grows a long last
+line reuses the previous cuts, since a block can only start at a line start. And the
+first update of a stream used to cost 4 to 7 ms more than the rest, because marked's
+block regular expressions are compiled by the browser the first time each one runs;
+rill now lexes a sample of every block kind while the page is idle, before an answer
+needs them.
+
 ### Code highlighting off the main thread
 
 Coloring code takes a tokenizer that runs a grammar's regular expressions over every
@@ -145,6 +169,18 @@ When one of these finds a difference, the document that showed it joins the test
 [conformance.md](conformance.md) has the commands.
 
 ## What we learned
+
+**The first update can cost ten times a later one.** A profile of a tiny answer
+showed marked's `paragraph`, `blockquote`, `table`, `list` and `html` rules as the top
+entries: not work per update but the engine compiling big regular expressions at first
+use. Replaying only the long fixtures hid it; the small ones showed a 3 to 6 ms gap that
+the long ones carried as a constant.
+
+**Upstream behavior floats.** rill copied what Streamdown's dependencies did on the day
+it was built, and fresh installs started resolving newer versions that did something
+else (see [your dependencies' versions](reference.md#your-dependencies-versions)).
+Reproducing a version is a bug waiting for the next release; reading the version the
+page installed and following it is not.
 
 **Once the JavaScript is gone, the browser's own work is most of what's left.** Opening
 the 18-answer chat on the throttled profile, rill's main thread is busy for 1.6 seconds,
