@@ -4,6 +4,7 @@
 // Streamdown's until a message needs it.
 import {
   createElement,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -29,6 +30,7 @@ import {
   loadedStream,
   streamVersion,
   subscribeStream,
+  type StreamOptions,
 } from "./stream.ts";
 
 /** Streamdown's root element's classes. */
@@ -127,6 +129,77 @@ const noSubscribe = () => () => {};
 const CODE_ISLANDS = 8;
 
 
+/** Whether `a` and `b` hold the same props, `children` apart (the text changes on every update). */
+function sameExceptChildren(a: Props, b: Props): boolean {
+  let count = 0;
+  for (const key in a) {
+    if (key === "children") continue;
+    if (a[key] !== b[key]) return false;
+    count += 1;
+  }
+  for (const key in b) if (key !== "children") count -= 1;
+  return count === 0;
+}
+
+/** What the props other than `children` decide, kept while they are the same props (an update of a
+ * streaming message changes the text and nothing else): see `useStreamRoot`. */
+type Derived = {
+  props: Props;
+  settled: boolean;
+  /** Whether the props let the stream show the message, the text apart. */
+  eligible: boolean;
+  overrides: number;
+  /** The root's props that come from these (made when first needed). */
+  root?: { attributes: Props; options: StreamOptions; context: Record<string, unknown> };
+};
+
+function derive(props: Props, settled: boolean): Derived {
+  const given: Props = { ...props, children: "" };
+  if (settled) given.mode = undefined;
+  const eligible = streamEligible(given);
+  const plugins = props.plugins as PluginConfig | undefined;
+  const overrides = eligible ? overridesOf(props.components) | (plugins?.code ? CODE_ISLANDS : 0) : 0;
+  return { props, settled, eligible, overrides };
+}
+
+/** Streamdown's defaults for the context's `linkSafety` and `shikiTheme`: one object each, so that
+ * the context is the same object from update to update. */
+const DEFAULT_LINK_SAFETY = { enabled: true };
+const DEFAULT_SHIKI_THEME = ["github-light", "github-dark"];
+
+function rootProps(d: Derived, props: Props, overrides: number) {
+  const plugins = props.plugins as PluginConfig | undefined;
+  const maxHeight = props.codeBlockMaxHeight as number | undefined;
+  const attributes: Props = {};
+  for (const [name, value] of Object.entries(props)) {
+    if (name.startsWith("data-") || name.startsWith("aria-")) attributes[name] = value;
+  }
+  return (d.root = {
+    attributes,
+    options: {
+      controls: props.controls !== false,
+      animating: Boolean(props.isAnimating),
+      lineNumbers: props.lineNumbers !== false,
+      codeMaxHeight: maxHeight === undefined ? 400 : maxHeight,
+      dir: props.dir === "ltr" ? 1 : props.dir === "rtl" ? 2 : 0,
+      overrides,
+    },
+    context: {
+      // Streamdown's own context, as its root makes it.
+      codeBlockMaxHeight: maxHeight ?? 400,
+      shikiTheme: props.shikiTheme ?? plugins?.code?.getThemes() ?? DEFAULT_SHIKI_THEME,
+      controls: props.controls ?? true,
+      isAnimating: Boolean(props.isAnimating),
+      lineNumbers: props.lineNumbers ?? true,
+      mode: d.settled ? "static" : "streaming",
+      mermaid: props.mermaid,
+      linkSafety: props.linkSafety ?? DEFAULT_LINK_SAFETY,
+      portal: undefined,
+      tableMaxHeight: 300,
+    },
+  });
+}
+
 /**
  * The streaming root for `props` while it can show them, else `null` (the caller renders
  * Streamdown's components). Once a message needs the exact path, or a button of it is
@@ -138,7 +211,14 @@ export function useStreamRoot(props: Props, waitForStream = false): ReactElement
   // shows whenever the repair changed nothing (else it hands off).
   const streamed = useRef(false);
   const settled = props.mode === "static" && streamed.current;
-  const eligible = streamEligible(settled ? { ...props, mode: undefined } : props);
+  // (What the props other than the text decide is worked out again only when they change.)
+  const last = useRef<Derived | null>(null);
+  let derived = last.current;
+  // (`settled` changes only with `mode`: a message turns static after it streamed, not before.)
+  if (derived === null || !sameExceptChildren(derived.props, props)) {
+    derived = last.current = derive(props, settled);
+  }
+  const eligible = typeof props.children === "string" && derived.eligible;
   // (A version, so the merge loading re-renders too; 0 on the server and while
   // hydrating, so the first client render matches the server's.)
   const version = useSyncExternalStore(subscribeStream, streamVersion, () => 0);
@@ -156,7 +236,7 @@ export function useStreamRoot(props: Props, waitForStream = false): ReactElement
   const stream = !client ? null : engine ? (engine.stream?.(...args) ?? null) : loadedStream();
   const custom = props.className !== undefined;
   const plugins = props.plugins as PluginConfig | undefined;
-  const overrides = eligible ? overridesOf(props.components) | (plugins?.code ? CODE_ISLANDS : 0) : 0;
+  const overrides = eligible ? derived.overrides : 0;
   useEffect(() => {
     if (!eligible) return;
     if (engine) void engine.load();
@@ -167,6 +247,10 @@ export function useStreamRoot(props: Props, waitForStream = false): ReactElement
   }, [eligible, custom, overrides, engine]);
   const [handedOff, setHandedOff] = useState(false);
   const replay = useRef<Replay | null>(null);
+  const onHandOff = useCallback((click: Replay | null) => {
+    replay.current = click;
+    setHandedOff(true);
+  }, []);
   useLayoutEffect(() => {
     const pending = replay.current;
     replay.current = null;
@@ -190,44 +274,18 @@ export function useStreamRoot(props: Props, waitForStream = false): ReactElement
     return waitForStream ? createElement("div", { className: className ?? ROOT_CLASS }) : null;
   }
   streamed.current = true;
-  const maxHeight = props.codeBlockMaxHeight as number | undefined;
-  const attributes: Props = {};
-  for (const [name, value] of Object.entries(props)) {
-    if (name.startsWith("data-") || name.startsWith("aria-")) attributes[name] = value;
-  }
+  const { attributes, options, context } = derived.root ?? rootProps(derived, props, overrides);
   return createElement(view.StreamRoot, {
     stream,
     text: props.children as string,
-    options: {
-      controls: props.controls !== false,
-      animating: Boolean(props.isAnimating),
-      lineNumbers: props.lineNumbers !== false,
-      codeMaxHeight: maxHeight === undefined ? 400 : maxHeight,
-      dir: props.dir === "ltr" ? 1 : props.dir === "rtl" ? 2 : 0,
-      overrides,
-    },
+    options,
     components: props.components as Record<string, unknown> | undefined,
     plugins,
-    context: {
-      // Streamdown's own context, as its root makes it.
-      codeBlockMaxHeight: maxHeight ?? 400,
-      shikiTheme: props.shikiTheme ?? plugins?.code?.getThemes() ?? ["github-light", "github-dark"],
-      controls: props.controls ?? true,
-      isAnimating: Boolean(props.isAnimating),
-      lineNumbers: props.lineNumbers ?? true,
-      mode: settled ? "static" : "streaming",
-      mermaid: props.mermaid,
-      linkSafety: props.linkSafety ?? { enabled: true },
-      portal: undefined,
-      tableMaxHeight: 300,
-    },
+    context,
     className,
     attributes,
     settled,
-    onHandOff: (click: Replay | null) => {
-      replay.current = click;
-      setHandedOff(true);
-    },
+    onHandOff,
   });
 }
 
