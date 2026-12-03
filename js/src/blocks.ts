@@ -204,6 +204,112 @@ const countStableBlocks = (blocks: string[]): number => {
 const copyString = (value: string): string => ` ${value}`.slice(1);
 const copyBlocks = (blocks: string[]): string[] => blocks.map(copyString);
 
+const SPACE = 32;
+const TAB = 9;
+
+/**
+ * Whether the line `[at, end)` of `text` (its indent ends at `at`) cannot start a block other
+ * than a paragraph, or a rule or setext underline (the callers' tests of the first unit
+ * decide: a unit that starts any block of marked's gfm rules is not plain).
+ */
+const plainStart = (text: string, at: number, end: number): boolean => {
+  const unit = text.charCodeAt(at);
+  switch (unit) {
+    // # > < [ | : = : a heading, a quote, HTML, a definition or footnote, a table, an underline
+    case 35:
+    case 62:
+    case 60:
+    case 91:
+    case 124:
+    case 58:
+    case 61:
+      return false;
+    // - + * _ : a list item (a marker and a space or nothing), or a line of nothing else: a rule
+    // (three or more of one unit and spaces), a setext underline (`-`) or a table's delimiter row
+    // (`-`, `:`, `|` and spaces). Any other text on the line makes it a paragraph's.
+    case 45:
+    case 43:
+    case 42:
+    case 95: {
+      const next = at + 1 < end ? text.charCodeAt(at + 1) : 0;
+      if (unit !== 95 && (next === 0 || next === SPACE || next === TAB)) return false;
+      let count = 0;
+      for (let index = at; index < end; index += 1) {
+        const other = text.charCodeAt(index);
+        if (other === unit) count += 1;
+        else if (other === SPACE || other === TAB || (unit === 45 && (other === 58 || other === 124))) continue;
+        else return true;
+      }
+      return !(count >= 3 || unit === 45);
+    }
+    // ` ~ : a fence is three or more
+    case 96:
+    case 126: {
+      let index = at;
+      while (index < end && text.charCodeAt(index) === unit) index += 1;
+      return index - at < 3;
+    }
+    default: {
+      if (unit < 48 || unit > 57) return true;
+      // An ordered list item: digits, then `.` or `)`.
+      let index = at;
+      while (index < end && text.charCodeAt(index) >= 48 && text.charCodeAt(index) <= 57) index += 1;
+      const after = index < end ? text.charCodeAt(index) : 0;
+      return after !== 46 && after !== 41;
+    }
+  }
+};
+
+/**
+ * The blocks of `text` when no line of it can start anything but a paragraph: Streamdown's
+ * blocks are then the text cut after each run of blank lines (marked's paragraph ends at a blank
+ * line, and its space token joins the previous block), which is all lexing would tell. Any other
+ * line start, an indent of four or a tab, or `$$` (math joins blocks) makes it `null`, for
+ * `lexBlocks`. (A paragraph is the one block no marked version has changed; what
+ * does change, lists, quotes and tables, is never taken here.) `blocks-paragraphs.test.ts` holds
+ * it to the page's own marked.
+ */
+export const lexParagraphs = (text: string): Lexed | null => {
+  if (text.includes("$$")) return null;
+  const blocks: string[] = [];
+  let start = 0;
+  let first = true;
+  let afterBlank = false;
+  for (let at = 0; at < text.length; ) {
+    let end = text.indexOf("\n", at);
+    if (end < 0) end = text.length;
+    let from = at;
+    while (from < end && text.charCodeAt(from) === SPACE) from += 1;
+    let blank = from === end;
+    if (!blank && text.charCodeAt(from) === TAB) {
+      // A tab in the indent: the line must hold nothing else.
+      let index = from;
+      while (index < end && (text.charCodeAt(index) === SPACE || text.charCodeAt(index) === TAB)) index += 1;
+      if (index !== end) return null;
+      blank = true;
+    }
+    if (blank) {
+      afterBlank = true;
+    } else {
+      if (from - at > 3 || !plainStart(text, from, end)) return null;
+      if (afterBlank) {
+        blocks.push(text.slice(start, at));
+        start = at;
+        afterBlank = false;
+      }
+      first = false;
+    }
+    at = end + 1;
+  }
+  if (first) return null;
+  blocks.push(text.slice(start));
+  return { blocks: copyBlocks(blocks), definitions: blocks.map(() => false), listEnd: false };
+};
+
+/** `lexBlocks`, taking the paragraphs' short way where it is exact. */
+const lexTail = (text: string): Lexed => lexParagraphs(text) ?? lexBlocks(text);
+
+
 const mergeTokensIntoBlocks = (
   tokens: Token[],
   defined: Set<number>
@@ -307,7 +413,7 @@ const reuseParsedBlocks = (
   // appends, so the first block after the kept ones is whole in both texts.
   const after = verifiedLength + (previous.blocks[stableCount] ?? "").length;
   if (after > kept || !/\S/.test(input.slice(verifiedLength, kept))) return null;
-  const tail = lexBlocks(input.slice(verifiedLength));
+  const tail = lexTail(input.slice(verifiedLength));
   return {
     input,
     blocks: previous.blocks.slice(0, stableCount).concat(tail.blocks),
@@ -395,7 +501,7 @@ const cut = (previous: ParseCache | null, input: string, kept: number): ParseCac
   const reused = previous
     ? (growLastLine(previous, input, kept) ?? reuseParsedBlocks(previous, input, kept))
     : null;
-  return reused ?? { input, ...lexBlocks(input), verifiedCount: 0, verifiedLength: 0, label: false };
+  return reused ?? { input, ...lexTail(input), verifiedCount: 0, verifiedLength: 0, label: false };
 };
 
 let lastParse: ParseCache | null = null;
