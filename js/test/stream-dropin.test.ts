@@ -46,6 +46,31 @@ test("streams Streamdown's DOM at every update, without React per block", async 
   await theirs.unmount();
 });
 
+// What the root works out from the props (their eligibility, the options and the context its
+// islands read) is kept while only the text changes; any other change must be seen at once.
+test("a prop that changes between updates renders as the new props would", async () => {
+  const text = "```ts\nconst a = 1;\nconst b = 2;\n```\n\nText after the code, with a [link](https://example.com/x).\n";
+  const steps: [end: number, props: Record<string, unknown>][] = [
+    [12, { isAnimating: true, lineNumbers: false }],
+    [30, { isAnimating: true, lineNumbers: false }],
+    [44, { isAnimating: true, lineNumbers: true }],
+    [60, { isAnimating: true, lineNumbers: true, "data-turn": "1" }],
+    [75, { isAnimating: true, lineNumbers: true, "data-turn": "2", "aria-label": "answer" }],
+    [text.length, { isAnimating: true, controls: false, "data-turn": "2" }],
+    [text.length, { isAnimating: false, controls: false, "data-turn": "2" }],
+    [text.length, { isAnimating: false, controls: false, "data-turn": "3", dir: "rtl" }],
+  ];
+  const ours = mount(RillStreamdown);
+  const theirs = mount(Streamdown);
+  for (const [end, props] of steps) {
+    await ours.render(text.slice(0, end), props);
+    await theirs.render(text.slice(0, end), props);
+    assert.equal(ours.host.innerHTML, theirs.host.innerHTML, JSON.stringify([end, props]));
+  }
+  await ours.unmount();
+  await theirs.unmount();
+});
+
 test("a text with footnotes and link definitions streams as one block", async () => {
   const text = [
     "# Notes\n\nRetries[^jitter] follow [the guide][guide] and [policy].\n\n",
